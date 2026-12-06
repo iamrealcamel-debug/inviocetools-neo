@@ -1,0 +1,376 @@
+<ui:FluentWindow x:Class="InvoiceTool.Views.MainWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 xmlns:core="clr-namespace:InvoiceTool.Core"
+                 xmlns:vm="clr-namespace:InvoiceTool.ViewModels"
+                 Title="{Binding WindowTitle}"
+                 Width="960" Height="760"
+                 MinWidth="840" MinHeight="660"
+                 WindowStartupLocation="CenterScreen"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowCornerPreference="Round"
+                 WindowBackdropType="Mica"
+                 Background="{DynamicResource ApplicationBackgroundBrush}"
+                 Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                 FontFamily="Microsoft YaHei UI, Microsoft YaHei, Segoe UI"
+                 FontSize="13"
+                 UseLayoutRounding="True"
+                 SnapsToDevicePixels="True"
+                 TextOptions.TextFormattingMode="Display"
+                 AllowDrop="True"
+                 DragOver="Window_DragOver"
+                 Drop="Window_Drop"
+                 Loaded="Window_Loaded">
+
+    <ui:FluentWindow.Resources>
+        <!-- 一行日志：级别只影响颜色 -->
+        <DataTemplate x:Key="LogTemplate" DataType="{x:Type vm:LogEntry}">
+            <TextBlock x:Name="Line"
+                       Text="{Binding Text}"
+                       TextWrapping="Wrap"
+                       FontFamily="{StaticResource MonoFont}"
+                       FontSize="12"
+                       Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Level}" Value="{x:Static core:LogLevel.Success}">
+                    <Setter TargetName="Line" Property="Foreground" Value="{DynamicResource SystemFillColorSuccessBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Level}" Value="{x:Static core:LogLevel.Warning}">
+                    <Setter TargetName="Line" Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Level}" Value="{x:Static core:LogLevel.Error}">
+                    <Setter TargetName="Line" Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- 底部 AI 状态点 -->
+        <Style x:Key="StatusDotStyle" TargetType="Border">
+            <Setter Property="Width" Value="9" />
+            <Setter Property="Height" Value="9" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Background" Value="{DynamicResource TextFillColorTertiaryBrush}" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding AiStatusLevel}" Value="{x:Static core:LogLevel.Success}">
+                    <Setter Property="Background" Value="{DynamicResource SystemFillColorSuccessBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding AiStatusLevel}" Value="{x:Static core:LogLevel.Warning}">
+                    <Setter Property="Background" Value="{DynamicResource SystemFillColorCautionBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding AiStatusLevel}" Value="{x:Static core:LogLevel.Error}">
+                    <Setter Property="Background" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </ui:FluentWindow.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- ==================== 标题栏（WPF-UI 接管，Win11 上是系统风格） ==================== -->
+        <ui:TitleBar Grid.Row="0" Title="{Binding WindowTitle}">
+            <ui:TitleBar.Icon>
+                <ui:SymbolIcon Symbol="DocumentPdf32" FontSize="18" />
+            </ui:TitleBar.Icon>
+        </ui:TitleBar>
+
+        <Grid Grid.Row="1" Margin="24,6,24,18">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- ==================== 文件夹 + 报销标题 + 报销人 ==================== -->
+            <Border Grid.Row="0" Style="{StaticResource CardStyle}" Padding="18,16">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <!-- ★ 新增：多了一行报销标题 -->
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- 发票文件夹 -->
+                    <TextBlock Grid.Row="0" Grid.Column="0"
+                               Text="发票文件夹"
+                               Style="{StaticResource FieldLabelStyle}"
+                               Margin="0,0,14,0" />
+
+                    <Grid Grid.Row="0" Grid.Column="1">
+                        <TextBox Text="{Binding FolderPath, Mode=OneWay}"
+                                 IsReadOnly="True"
+                                 IsTabStop="False"
+                                 ToolTip="{Binding FolderPath}"
+                                 FontFamily="{StaticResource MonoFont}"
+                                 FontSize="12" />
+                        <TextBlock Text="尚未选择文件夹（也可以把文件夹拖进窗口）"
+                                   Margin="12,0,0,0"
+                                   VerticalAlignment="Center"
+                                   IsHitTestVisible="False"
+                                   FontSize="12"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                   Visibility="{Binding HasFolder, Converter={StaticResource InvBoolToVis}}" />
+                    </Grid>
+
+                    <ui:Button Grid.Row="0" Grid.Column="2"
+                               Content="选择文件夹"
+                               Command="{Binding BrowseCommand}"
+                               Margin="12,0,0,0">
+                        <ui:Button.Icon>
+                            <ui:SymbolIcon Symbol="Folder16" FontSize="14" />
+                        </ui:Button.Icon>
+                    </ui:Button>
+
+                    <!-- ★ 新增：报销标题（印在汇总 PDF 封面标题，不填用默认标题） -->
+                    <TextBlock Grid.Row="1" Grid.Column="0"
+                               Text="报销标题"
+                               Style="{StaticResource FieldLabelStyle}"
+                               Margin="0,12,14,0" />
+
+                    <TextBox Grid.Row="1" Grid.Column="1"
+                             Text="{Binding ReportTitle, UpdateSourceTrigger=PropertyChanged}"
+                             Width="360"
+                             HorizontalAlignment="Left"
+                             Margin="0,12,0,0"
+                             ToolTip="填了会覆盖汇总 PDF 封面的「差旅费发票汇总表」标题；留空用默认标题" />
+
+                    <TextBlock Grid.Row="1" Grid.Column="2"
+                               Text="可选 · 覆盖 PDF 封面标题"
+                               Style="{StaticResource CaptionStyle}"
+                               VerticalAlignment="Center"
+                               HorizontalAlignment="Right"
+                               Margin="12,12,0,0" />
+
+                    <!-- 报销人（印在汇总 PDF 封面，会自动记住上次填的） -->
+                    <TextBlock Grid.Row="2" Grid.Column="0"
+                               Text="报销人"
+                               Style="{StaticResource FieldLabelStyle}"
+                               Margin="0,12,14,0" />
+
+                    <TextBox Grid.Row="2" Grid.Column="1"
+                             Text="{Binding Reimburser, UpdateSourceTrigger=PropertyChanged}"
+                             Width="260"
+                             HorizontalAlignment="Left"
+                             Margin="0,12,0,0"
+                             ToolTip="填了会印在汇总 PDF 封面的「报销人」一栏；留空则显示破折号" />
+
+                    <TextBlock Grid.Row="2" Grid.Column="2"
+                               Text="可选 · 印在汇总 PDF 封面"
+                               Style="{StaticResource CaptionStyle}"
+                               VerticalAlignment="Center"
+                               HorizontalAlignment="Right"
+                               Margin="12,12,0,0" />
+
+                    <TextBlock Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2"
+                               Text="支持把文件夹直接拖进窗口；汇总 PDF 会生成在该文件夹内。"
+                               Margin="0,10,0,0"
+                               Style="{StaticResource CaptionStyle}" />
+
+                    <!-- 受限运行提示：低完整性进程写不了发票目录，直接说明原因和做法 -->
+                    <Border Grid.Row="4" Grid.Column="0" Grid.ColumnSpan="3"
+                            Margin="0,12,0,0"
+                            Padding="12,10"
+                            CornerRadius="6"
+                            BorderThickness="1"
+                            Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
+                            BorderBrush="{DynamicResource SystemFillColorCautionBrush}"
+                            Visibility="{Binding IsRestricted, Converter={StaticResource BoolToVis}}">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:SymbolIcon Symbol="Warning24" FontSize="16" VerticalAlignment="Top"
+                                           Margin="0,1,9,0"
+                                           Foreground="{DynamicResource SystemFillColorCautionBrush}" />
+                            <StackPanel MaxWidth="720">
+                                <TextBlock Text="{Binding RestrictedWarning}"
+                                           TextWrapping="Wrap"
+                                           FontSize="12"
+                                           Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <ui:Button Content="以正常权限重启"
+                                           Appearance="Primary"
+                                           Command="{Binding RestartNormallyCommand}"
+                                           MinHeight="28"
+                                           Padding="12,0"
+                                           FontSize="12"
+                                           HorizontalAlignment="Left"
+                                           Margin="0,8,0,0" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </Border>
+
+            <!-- ==================== 操作区 ==================== -->
+            <Border Grid.Row="1" Style="{StaticResource CardStyle}" Padding="16,12" Margin="0,12,0,0">
+                <Grid>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <ui:Button Appearance="Primary"
+                                   Content="开始生成汇总 PDF"
+                                   Command="{Binding StartCommand}"
+                                   MinHeight="38"
+                                   Padding="18,0">
+                            <ui:Button.Icon>
+                                <ui:SymbolIcon Symbol="Play32" FontSize="14" />
+                            </ui:Button.Icon>
+                        </ui:Button>
+
+                        <ui:Button Content="取消"
+                                   Command="{Binding CancelCommand}"
+                                   MinHeight="38"
+                                   Margin="10,0,0,0"
+                                   Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}" />
+
+                        <ui:Button Content="AI 设置"
+                                   Command="{Binding AiSettingsCommand}"
+                                   MinHeight="38"
+                                   Margin="10,0,0,0">
+                            <ui:Button.Icon>
+                                <ui:SymbolIcon Symbol="Settings24" FontSize="14" />
+                            </ui:Button.Icon>
+                        </ui:Button>
+
+                        <ui:Button Content="重置 AI"
+                                   Appearance="Transparent"
+                                   Command="{Binding ResetAiCommand}"
+                                   MinHeight="34"
+                                   Margin="6,0,0,0">
+                            <ui:Button.Icon>
+                                <ui:SymbolIcon Symbol="ArrowReset24" FontSize="14" />
+                            </ui:Button.Icon>
+                        </ui:Button>
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center">
+                        <CheckBox Content="费用合规"
+                                  IsChecked="{Binding ExpenseCompliance}"
+                                  Margin="12,0"
+                                  VerticalAlignment="Center"
+                                  ToolTip="勾选后对住宿费发票按地区标准核减：北京/上海/广州/深圳/三亚 300 元/晚，其他地区 200 元/晚；超出部分不计入汇总表（晚数按票面入住-离店日期推算）" />
+                        <CheckBox Content="显示 AI 交互"
+                                  IsChecked="{Binding ShowAiDetail}"
+                                  VerticalAlignment="Center"
+                                  ToolTip="勾选后会把发给模型的 PDF 原文片段和模型原始回复打进日志" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- ==================== 日志 ==================== -->
+            <Border Grid.Row="2" Style="{StaticResource CardStyle}" Padding="0" Margin="0,12,0,0">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="1" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0" Margin="18,10,8,8">
+                        <TextBlock Text="运行日志" Style="{StaticResource SectionTitleStyle}" />
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <ui:Button Content="复制"
+                                       Appearance="Transparent"
+                                       Command="{Binding CopyLogCommand}"
+                                       MinHeight="30"
+                                       Padding="10,0"
+                                       FontSize="12"
+                                       ToolTip="把全部日志复制到剪贴板">
+                                <ui:Button.Icon>
+                                    <ui:SymbolIcon Symbol="Copy24" FontSize="13" />
+                                </ui:Button.Icon>
+                            </ui:Button>
+                            <ui:Button Content="清空"
+                                       Appearance="Transparent"
+                                       Command="{Binding ClearLogCommand}"
+                                       MinHeight="30"
+                                       Padding="10,0"
+                                       FontSize="12"
+                                       Margin="4,0,0,0">
+                                <ui:Button.Icon>
+                                    <ui:SymbolIcon Symbol="Broom24" FontSize="13" />
+                                </ui:Button.Icon>
+                            </ui:Button>
+                        </StackPanel>
+                    </Grid>
+
+                    <Border Grid.Row="1" Background="{DynamicResource DividerStrokeColorDefaultBrush}" />
+
+                    <Grid Grid.Row="2">
+                        <ListBox x:Name="LogList"
+                                 VirtualizingStackPanel.IsVirtualizing="False"
+                                 Margin="14,8,8,12"
+                                 ItemsSource="{Binding Logs}"
+                                 ItemTemplate="{StaticResource LogTemplate}"
+                                 SelectionMode="Extended"
+                                 Background="Transparent"
+                                 BorderThickness="0"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                            <ListBox.ItemContainerStyle>
+                                <!-- WPF-UI 的行样式默认很高，日志这种逐行文本要压紧 -->
+                                <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                                    <Setter Property="MinHeight" Value="0" />
+                                    <Setter Property="Padding" Value="0,1" />
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                        </ListBox>
+
+                        <TextBlock Text="选择文件夹后点「开始生成汇总 PDF」，识别过程会逐张显示在这里"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                   TextWrapping="Wrap"
+                                   TextAlignment="Center"
+                                   Margin="40,0"
+                                   Visibility="{Binding HasLogs, Converter={StaticResource InvBoolToVis}}" />
+                    </Grid>
+                </Grid>
+            </Border>
+
+            <!-- ==================== 状态栏 ==================== -->
+            <Grid Grid.Row="3" Margin="6,12,6,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Style="{StaticResource StatusDotStyle}" />
+                    <TextBlock Text="{Binding AiStatusText}"
+                               Margin="9,0,0,0"
+                               FontSize="12"
+                               VerticalAlignment="Center"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="1"
+                            Orientation="Horizontal"
+                            VerticalAlignment="Center"
+                            Visibility="{Binding IsProgressVisible, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="{Binding ProgressText}"
+                               FontSize="12"
+                               Margin="0,0,12,0"
+                               VerticalAlignment="Center"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    <ProgressBar Width="200"
+                                 Height="4"
+                                 VerticalAlignment="Center"
+                                 Value="{Binding ProgressValue, Mode=OneWay}"
+                                 Maximum="{Binding ProgressMaximum, Mode=OneWay}" />
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Grid>
+</ui:FluentWindow>
