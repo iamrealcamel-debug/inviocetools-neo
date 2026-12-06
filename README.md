@@ -64,8 +64,8 @@ InvoiceTool/
 │   ├── MainWindow.xaml(.cs)      主窗口（拖放、选目录、报销人、日志、进度）
 │   └── AiSetupWindow.xaml(.cs)   AI 配置向导
 │
-└── build.bat / build.ps1        发布脚本（推荐）
-    Publish.bat                  单文件发布试验脚本（见下方注意事项）
+└── build.bat / build.ps1        目录发布脚本（带 zip 打包）
+    Publish.bat                  单文件发布脚本 → D:\publish-single-test\
     check-label.bat              检查文件/目录的完整性标签（拖放使用）
 ```
 
@@ -76,6 +76,10 @@ dotnet build InvoiceTool.csproj -c Release
 ```
 
 ## 怎么发布
+
+两种发布方式都**实测可用**，按需要挑一种。
+
+### 方式一：目录发布（`build.bat`）
 
 ```bat
 build.bat          :: 完整发布：自包含 win-x64，解压双击即可运行，无需装 .NET
@@ -89,16 +93,47 @@ publish\                            发布目录
 InvoiceTool-v<版本>-win-x64.zip     打包好的分发文件
 ```
 
-也可以手动发布：
+手动等价命令：
 
 ```bat
 dotnet publish InvoiceTool.csproj -c Release -r win-x64 --self-contained true ^
   -p:PublishSingleFile=false -p:IncludeNativeLibrariesForSelfExtract=false -o publish
 ```
 
-> **不要开单文件模式。** `IncludeNativeLibrariesForSelfExtract=true` / `PublishSingleFile=true`
-> 会在 `%TEMP%\.net` 里解压原生库，那套机制在部分机器上会被安全软件拦下。
-> 本项目一直是**目录发布**。`Publish.bat` 只是单文件方案的试验脚本，不要用它出正式包。
+适合分发给别人：体积小，出问题可以只替换其中某个 DLL。
+
+### 方式二：单文件发布（`Publish.bat`）
+
+```bat
+Publish.bat
+```
+
+把整个程序打成**一个 `InvoiceTool.exe`**，输出到 D 盘：
+
+```
+D:\publish-single-test\<时间戳>\InvoiceTool.exe
+```
+
+- 时间戳形如 `20261206-204929`，每次发布新建一个目录，**不会覆盖**上一次的产物
+- 目录里只有 `InvoiceTool.exe`（约 170 MB）和 `InvoiceTool.pdb`，拷走 exe 这一个文件就能跑
+- 实际参数：
+
+  ```bat
+  dotnet publish -c Release -r win-x64 --self-contained true ^
+    -p:PublishSingleFile=true ^
+    -p:IncludeAllContentForSelfExtract=true ^
+    -p:EnableCompressionInSingleFile=false ^
+    -o D:\publish-single-test\<时间戳>
+  ```
+
+- `EnableCompressionInSingleFile=false`：不压缩，代价是体积大，换来启动时不额外解压
+- `IncludeAllContentForSelfExtract=true`：所有内容打进 exe，首运行时解压到 `%TEMP%\.net`（单文件自包含的正常机制）
+- `--self-contained true`：目标机器不需要装 .NET
+
+适合"一个文件扔过去就能跑"的场景，代价是体积比目录发布大不少。
+
+> 早期版本担心单文件模式会在 `%TEMP%\.net` 解压原生库、被部分机器的安全软件拦下，
+> **经实测该模式可以正常使用**，两种方式按需选择即可。
 
 ## 常见改动位置
 
