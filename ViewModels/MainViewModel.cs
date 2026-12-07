@@ -111,7 +111,7 @@ public sealed class MainViewModel : ObservableObject, ILogSink
     // ==================== 数据 ====================
     public ObservableCollection<LogEntry> Logs { get; } = new UiObservableCollection<LogEntry>();
 
-    public string WindowTitle => $"{AppInfo.ProductName} v{AppInfo.Version}  {AppInfo.BuildDate}发布";
+    public string WindowTitle => $"{AppInfo.ProductName} v{AppInfo.Version}  **大伟{AppInfo.BuildDate}发布**";
 
     public string FolderPath
     {
@@ -262,6 +262,22 @@ public sealed class MainViewModel : ObservableObject, ILogSink
 
         Logs.Add(new LogEntry(message, level));
         HasLogs = true;
+
+        TrimLogs();
+    }
+
+    /// <summary>
+    /// 日志上限：超过 <see cref="MaxLogEntries"/> 就从头部裁掉一批（一次裁 500 条）。
+    /// 逐条删会把 ListBox 刷成幻灯片，攒一批删既省开销又不至于让列表越滚越长。
+    /// </summary>
+    private void TrimLogs()
+    {
+        if (Logs.Count <= MaxLogEntries) return;
+
+        int over = Logs.Count - MaxLogEntries;
+        int cut = Math.Min(over + 500, Logs.Count);
+        for (int i = 0; i < cut; i++)
+            Logs.RemoveAt(0);
     }
 
     // ★ 新增：网络检测工具

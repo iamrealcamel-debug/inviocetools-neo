@@ -309,8 +309,10 @@
 
                     <Grid Grid.Row="2">
                         <ListBox x:Name="LogList"
-                                 VirtualizingStackPanel.IsVirtualizing="False"
-                                 Margin="14,8,8,12"
+                                VirtualizingStackPanel.IsVirtualizing="True"
+                                VirtualizingStackPanel.VirtualizationMode="Recycling"
+                                Margin="14,8,8,12"
+
                                  ItemsSource="{Binding Logs}"
                                  ItemTemplate="{StaticResource LogTemplate}"
                                  SelectionMode="Extended"

@@ -350,38 +350,46 @@ public sealed class ReportBuilder : IDisposable
     // ==================== 影像附页 ====================
     private void DrawThumbnails(List<Invoice> ordered)
     {
-        var cards = new List<(int DisplayIndex, Invoice Inv, SKBitmap Img)>();
+        // 逐张渲染、画完立刻 Dispose。以前是先把每张发票的首页位图全部收进 List，
+        // 最后统一画——一张 A4 页 300dpi 的位图约 35MB，50 张就是 GB 级，机器差一点直接 OOM。
+        // 现在同一时刻内存里最多只有 1 张图（渲染 → 画 → 释放），内存占用与发票数量无关。
+        int rendered = 0;
 
         for (int idx = 0; idx < ordered.Count; idx++)
         {
-            var inv = ordered[idx];
+            SKBitmap? img = null;
             try
             {
-                using var fs = File.OpenRead(inv.FilePath);
+                using var fs = File.OpenRead(ordered[idx].FilePath);
                 var images = PDFtoImage.Conversion.ToImages(fs).ToList();
 
-                if (images.Count > 0) cards.Add((idx + 1, inv, images[0]));
-
+                if (images.Count > 0) img = images[0];          // 只保留首页
                 for (int i = 1; i < images.Count; i++) images[i].Dispose();
             }
             catch
             {
                 // 单张影像失败不影响整体汇总
+                continue;
+            }
+
+            if (img == null) continue;
+
+            try
+            {
+                if (rendered % 2 == 0)                          // 一页两张卡片
+                {
+                    NewPage();
+                    DrawThumbnailPageHeader();
+                }
+
+                DrawSingleCard(idx + 1, ordered[idx], img);
+                rendered++;
+            }
+            finally
+            {
+                img.Dispose();                                  // 画完立刻释放
             }
         }
-
-        if (cards.Count == 0) return;
-
-        for (int i = 0; i < cards.Count; i += 2)
-        {
-            NewPage();
-            DrawThumbnailPageHeader();
-            DrawSingleCard(cards[i].DisplayIndex, cards[i].Inv, cards[i].Img);
-            if (i + 1 < cards.Count)
-                DrawSingleCard(cards[i + 1].DisplayIndex, cards[i + 1].Inv, cards[i + 1].Img);
-        }
-
-        foreach (var c in cards) c.Img.Dispose();
     }
 
     private void DrawThumbnailPageHeader()
@@ -412,7 +420,9 @@ public sealed class ReportBuilder : IDisposable
             if (imgH > maxImgH) { imgH = maxImgH; imgW = imgH * ratio; }
             double imgX = MX + (ContentW - imgW) / 2;
 
-            using var data = img.Encode(SKEncodedImageFormat.Png, 90);
+            // 影像页用 JPEG：同一张发票 PNG 转 JPEG 体积通常能小一个数量级，
+            // 扫描件/电子发票的清晰度在 82 质量下肉眼无差。
+            using var data = img.Encode(SKEncodedImageFormat.Jpeg, 82);
             using var ms = new MemoryStream(data.ToArray());
             using var xImg = XImage.FromStream(ms);
 
