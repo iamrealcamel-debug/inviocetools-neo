@@ -7,8 +7,8 @@ rem ---- Timestamp: wmic is removed on Win11 24H2+, use PowerShell instead
 for /f %%I in ('powershell -NoProfile -Command "Get-Date -Format yyyyMMdd-HHmmss"') do set "STAMP=%%I"
 if not defined STAMP set "STAMP=00000000-000000"
 
-rem ---- Output goes to .\publish\<timestamp> (no hard-coded drive letter)
-set "OUT=%~dp0publish\%STAMP%"
+rem ---- Output goes to .\single\<timestamp> (no hard-coded drive letter)
+set "OUT=%~dp0single\%STAMP%"
 
 echo.
 echo ============================================

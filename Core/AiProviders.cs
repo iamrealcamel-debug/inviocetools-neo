@@ -100,6 +100,12 @@ public static class AiProviders
             "deepseek-chat 便宜、中文强，识别发票完全够用；充值后按量计费。",
             inputCostPerM: 1.0m, outputCostPerM: 2.0m),
 
+        new("xiaomi", "小米 MiMo", "https://api.xiaomimimo.com/v1", "mimo-v2.6-flash",
+            "https://platform.xiaomimimo.com/",
+            "小米账号登录 platform.xiaomimimo.com，控制台建 API Key（sk- 开头）；flash ¥1/¥2 每百万 token，"
+          + "识别发票够用；要更强可把模型改成 mimo-v2.6-pro（¥3/¥6）。",
+            inputCostPerM: 1.0m, outputCostPerM: 2.0m),
+
         new("qwen", "通义千问 · 阿里云百炼", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus",
             "https://bailian.console.aliyun.com/",
             "百炼控制台 → API-KEY 管理里创建；新用户有免费额度。",
@@ -160,3 +166,4 @@ public static class AiProviders
         return "custom";
     }
 }
+//（注：内容由AI生成）

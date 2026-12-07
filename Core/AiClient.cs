@@ -279,36 +279,79 @@ public sealed class AiClient
 
     private string? CallApi(string prompt)
     {
-        var payload = new
+        // 小米 MiMo 默认带「深度思考」：发票字段抽取这种任务全都慢在思考上，
+        // 实测比 deepseek-chat 慢一个数量级。这里显式关掉思考，并把输出上限压到够用的量。
+        // 其它服务商不加这些字段——不认识的参数有些网关会直接 400。
+        var payload = new Dictionary<string, object>
         {
-            model = _model,
-            messages = new[] { new { role = "user", content = prompt } },
-            temperature = 0.0
+            ["model"] = _model,
+            ["messages"] = new[] { new { role = "user", content = prompt } },
+            ["temperature"] = 0.0,
         };
+        if (ProviderId == "xiaomi")
+        {
+            payload["thinking"] = new { type = "disabled" };
+            payload["max_completion_tokens"] = 1024;
+        }
+
         var body = JsonSerializer.Serialize(payload);
-        using var req = new HttpRequestMessage(HttpMethod.Post, _apiBase + "/chat/completions");
-        req.Headers.Add("Authorization", "Bearer " + _apiKey);
-        req.Content = new StringContent(body, Encoding.UTF8, "application/json");
 
-        using var resp = Http.SendAsync(req).GetAwaiter().GetResult();
-        var content = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-        if (!resp.IsSuccessStatusCode)
+        // 最多两次：网络抖动 / 服务端 429、5xx / 偶发超时都值得再试一次；
+        // 401、403、400 这类是配置或参数问题，重试没意义，直接返回。
+        for (int attempt = 1; attempt <= 2; attempt++)
         {
-            _log.Warn($"      [AI] HTTP {(int)resp.StatusCode} 错误：{Shorten(content, 200)}");
-            if (resp.StatusCode == HttpStatusCode.Unauthorized || resp.StatusCode == HttpStatusCode.Forbidden)
-                _log.Warn("      [AI] 密钥无效或余额不足，请点「AI 设置」重新填写 API Key");
-            return null;
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Post, _apiBase + "/chat/completions");
+                req.Headers.Add("Authorization", "Bearer " + _apiKey);
+                req.Content = new StringContent(body, Encoding.UTF8, "application/json");
+
+                using var resp = Http.SendAsync(req).GetAwaiter().GetResult();
+                var content = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                sw.Stop();
+
+                if (!resp.IsSuccessStatusCode)
+                {
+                    int code = (int)resp.StatusCode;
+                    _log.Warn($"      [AI] HTTP {code} 错误（{ProviderName}/{_model}，{sw.Elapsed.TotalSeconds:0.0}s）：{Shorten(content, 200)}");
+                    if (resp.StatusCode == HttpStatusCode.Unauthorized || resp.StatusCode == HttpStatusCode.Forbidden)
+                        _log.Warn("      [AI] 密钥无效或余额不足，请点「AI 设置」重新填写 API Key");
+
+                    bool retryable = code == 429 || code >= 500;
+                    if (!retryable || attempt == 2) return null;
+
+                    _log.Info($"      [AI] 第 {attempt} 次失败，1 秒后重试…");
+                    Thread.Sleep(1000);
+                    continue;
+                }
+
+                using var doc = JsonDocument.Parse(content);
+
+                if (doc.RootElement.TryGetProperty("usage", out var usage))
+                {
+                    if (usage.TryGetProperty("prompt_tokens", out var pt)) Interlocked.Add(ref _promptTokens, pt.GetInt64());
+                    if (usage.TryGetProperty("completion_tokens", out var ct)) Interlocked.Add(ref _completionTokens, ct.GetInt64());
+                }
+
+                if (ShowDebugLog)
+                    _log.Info($"      [AI] 耗时 {sw.Elapsed.TotalSeconds:0.0}s（{ProviderName}/{_model}）");
+
+                return ExtractContent(content);
+            }
+            catch (Exception ex) when (ex is TaskCanceledException or HttpRequestException or IOException)
+            {
+                sw.Stop();
+                _log.Warn($"      [AI] 请求失败（{ProviderName}/{_model}，{sw.Elapsed.TotalSeconds:0.0}s，第 {attempt} 次）："
+                        + ex.GetBaseException().Message);
+                if (attempt == 2) return null;
+
+                _log.Info("      [AI] 1 秒后重试…");
+                Thread.Sleep(1000);
+            }
         }
 
-        using var doc = JsonDocument.Parse(content);
-
-        if (doc.RootElement.TryGetProperty("usage", out var usage))
-        {
-            if (usage.TryGetProperty("prompt_tokens", out var pt)) Interlocked.Add(ref _promptTokens, pt.GetInt64());
-            if (usage.TryGetProperty("completion_tokens", out var ct)) Interlocked.Add(ref _completionTokens, ct.GetInt64());
-        }
-
-        return ExtractContent(content);
+        return null;
     }
 
     /// <summary>从 /chat/completions 响应里取 choices[0].message.content。</summary>
