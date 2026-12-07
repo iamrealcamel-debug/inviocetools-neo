@@ -447,8 +447,9 @@ public sealed class MainViewModel : ObservableObject, ILogSink
                 return;
             }
 
-            // 费用合规（可选项）：住宿费按地区标准核减，超标部分不计入汇总表。
-            // 必须在 ReportBuilder.Build 之前做——明细表 / 分类小计 / 合计用的都是核减后的金额。
+            // 费用合规（可选项，勾选才执行）：住宿费按地区标准核减，超标部分不计入报销。
+            // 住宿行的金额直接截到「标准 × 晚数」，分类小计 / 合计 / 封面总额都按截取后的值算；
+            // 核减差值记在 Invoice.Deducted 上，仅用于表尾那句「共核减 ¥X」。
             if (ExpenseCompliance)
             {
                 Write(LogLevel.Info, "");
@@ -468,7 +469,7 @@ public sealed class MainViewModel : ObservableObject, ILogSink
             try
             {
                 // ★ 新增：传入 ReportTitle
-                await Task.Run(() => ReportBuilder.Build(outPath, summary.Invoices, Reimburser, ReportTitle), _cts.Token).ConfigureAwait(true);
+                await Task.Run(() => ReportBuilder.Build(outPath, summary.Invoices, Reimburser, ReportTitle, ExpenseCompliance), _cts.Token).ConfigureAwait(true);
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
             {
@@ -504,7 +505,7 @@ public sealed class MainViewModel : ObservableObject, ILogSink
                     Write(LogLevel.Warning, $"改存到：{fallbackDir}");
 
                     // ★ 新增：传入 ReportTitle
-                    await Task.Run(() => ReportBuilder.Build(outPath, summary.Invoices, Reimburser, ReportTitle), _cts.Token).ConfigureAwait(true);
+                    await Task.Run(() => ReportBuilder.Build(outPath, summary.Invoices, Reimburser, ReportTitle, ExpenseCompliance), _cts.Token).ConfigureAwait(true);
                     savedToFallback = fallbackDir;
                 }
                 catch (Exception ex2)
@@ -804,4 +805,5 @@ public sealed class MainViewModel : ObservableObject, ILogSink
 
 
 }
+//（注：内容由AI生成）
 

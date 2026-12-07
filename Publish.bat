@@ -1,38 +1,53 @@
 @echo off
-chcp 65001 >nul
 setlocal
-
 cd /d "%~dp0"
 set "PATH=%ProgramFiles%\dotnet;%PATH%"
 
-:: 时间戳
-for /f "tokens=2 delims==" %%I in ('wmic os get localdatetime /value') do set dt=%%I
-set "STAMP=%dt:~0,4%%dt:~4,2%%dt:~6,2%-%dt:~8,2%%dt:~10,2%%dt:~12,2%"
+rem ---- Timestamp: wmic is removed on Win11 24H2+, use PowerShell instead
+for /f %%I in ('powershell -NoProfile -Command "Get-Date -Format yyyyMMdd-HHmmss"') do set "STAMP=%%I"
+if not defined STAMP set "STAMP=00000000-000000"
+
+rem ---- Output goes to .\publish\<timestamp> (no hard-coded drive letter)
+set "OUT=%~dp0publish\%STAMP%"
 
 echo.
 echo ============================================
-echo   InvoiceTool 发布（单文件）
-echo   时间戳：%STAMP%
+echo   InvoiceTool single-file publish
+echo   Timestamp : %STAMP%
+echo   Output    : %OUT%
 echo ============================================
 echo.
 
-set "OUT=D:\publish-single-test\%STAMP%"
-
-dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeAllContentForSelfExtract=true -p:EnableCompressionInSingleFile=false -o "%OUT%"
+dotnet publish -c Release -r win-x64 --self-contained true ^
+  -p:PublishSingleFile=true ^
+  -p:IncludeAllContentForSelfExtract=true ^
+  -p:EnableCompressionInSingleFile=false ^
+  -p:DebugType=None -p:DebugSymbols=false ^
+  -o "%OUT%"
 
 if errorlevel 1 (
     echo.
-    echo [错误] 发布失败，请检查上面的错误信息。
+    echo [ERROR] Publish failed. Check the messages above.
+    pause
+    exit /b 1
+)
+
+if not exist "%OUT%\InvoiceTool.exe" (
+    echo.
+    echo [ERROR] InvoiceTool.exe not found. Publish may be incomplete.
+    echo         Note: "InvoiceTool -^> ...\InvoiceTool.dll" in the log above
+    echo         is just the intermediate build output, not the final artifact.
     pause
     exit /b 1
 )
 
 echo.
 echo ============================================
-echo   发布完成！
-echo   文件夹：%OUT%
-echo   文件：  %OUT%\InvoiceTool.exe
+echo   Publish finished
+echo   Folder : %OUT%
+echo   File   : InvoiceTool.exe
 echo ============================================
 echo.
 
+start "" explorer "%OUT%"
 pause

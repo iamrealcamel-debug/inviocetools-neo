@@ -104,9 +104,16 @@ public sealed class InvoiceParser
             if (ai != null && ai.Number.Length > 0)
             {
                 ai.RawText = text;
-                if (aiSaysInvoice || score >= 3)
+
+                // AI 明确判定「不是发票」时一律跳过：本地评分只能用来辅助判断
+                // 「像不像发票」，不能反过来推翻模型对票据类型的判断，
+                // 否则报销单、合同、汇总表只要有「发票号码/购买方/税率」几个字就会混进明细表。
+                if (!aiSaysInvoice)
+                    return ParseResult.Fail(ParseStatus.LowScore, "AI 判定该文件不是发票（is_invoice=false），已跳过");
+
+                if (score >= 3)
                     return ParseResult.Success(ai);
-                return ParseResult.Fail(ParseStatus.LowScore, $"AI 认为非发票或特征不足({score}分)");
+                return ParseResult.Fail(ParseStatus.LowScore, $"AI 认为特征不足({score}分)");
             }
         }
 
@@ -230,16 +237,22 @@ public sealed class InvoiceParser
         }
 
         decimal total = 0;
-        var tm = Regex.Match(text, @"小\s*写[^\d]{0,40}?[¥￥]?\s*(\d[\d,]*(?:\.\d{1,2})?)");
+        // ① 先认标签：「小写」「价税合计」（价税合计常写成「价税合计（大写）… （小写）¥100.00」）
+        var tm = Regex.Match(text, @"(?:小\s*写|价税合计)[^\d]{0,40}?[¥￥]?\s*(\d[\d,]*(?:\.\d{1,2})?)");
         if (tm.Success) total = ParseDec(tm.Groups[1].Value);
+
+        // ② 标签找不到时，只认带 ¥/￥ 前缀的金额，并取**最后一个**——
+        //    票面上的「价税合计」通常排在最后；取「全文最大金额」会把单价、
+        //    不含税金额甚至大写数字旁的数值误当合计（例如单价 5000、合计 3800 的票）。
         if (total == 0)
         {
-            foreach (Match mm in Regex.Matches(text, @"(?<!\d)(\d{1,8}\.\d{2})(?!\d)"))
-            {
-                var v = ParseDec(mm.Groups[1].Value);
-                if (v > total) total = v;
-            }
+            var money = Regex.Matches(text, @"[¥￥]\s*(\d[\d,]*(?:\.\d{1,2}))");
+            if (money.Count > 0) total = ParseDec(money[^1].Groups[1].Value);
         }
+
+        // ③ 仍然拿不到合计金额：宁可判为「未提取到有效发票」，也不猜一个数字进汇总表。
+        if (total <= 0)
+            return null;
 
         decimal amount = 0, tax = 0;
         if (total > 0 && rate > 0)

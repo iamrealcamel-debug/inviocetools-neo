@@ -73,4 +73,11 @@ public sealed class Invoice
 
     /// <summary>费用合规：该发票适用的每晚住宿标准（0 = 未做检查）。</summary>
     public decimal NightlyStandard { get; set; }
+
+    /// <summary>
+    /// 费用合规：被核减掉的金额（未启用合规检查或未超标时恒为 0）。
+    /// 启用合规时，住宿行的 Amount / Total 已经按「标准 × 晚数」截取过，
+    /// 这个字段只记录「票面 − 截取后」的差值，用来在表尾说明共核减了多少。
+    /// </summary>
+    public decimal Deducted { get; set; }
 }

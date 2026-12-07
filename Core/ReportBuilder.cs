@@ -103,20 +103,22 @@ public sealed class ReportBuilder : IDisposable
         => Path.Combine(folder, $"发票汇总_{DateTime.Now:HHmmss}.pdf");
 
     /// <summary>生成汇总 PDF。<paramref name="reportTitle"/> 不为空时覆盖默认标题。</summary>
+    /// <param name="complianceEnabled">本次是否启用了费用合规检查；只有启用且确有核减时，才在表尾输出合规结论行。</param>
     public static void Build(string outPath, IReadOnlyList<Invoice> all,
-                             string? reimburser = null, string? reportTitle = null)   // ★ 新增 reportTitle
+                             string? reimburser = null, string? reportTitle = null,
+                             bool complianceEnabled = false)   // ★ 新增 reportTitle
     {
         ArgumentException.ThrowIfNullOrEmpty(outPath);
         if (all == null || all.Count == 0)
             throw new ArgumentException("没有可汇总的发票。", nameof(all));
 
         using var rb = new ReportBuilder();
-        rb.Render(outPath, all, reimburser, reportTitle);
+        rb.Render(outPath, all, reimburser, reportTitle, complianceEnabled);
     }
 
     // ★ 新增 reportTitle 参数
     private void Render(string outPath, IReadOnlyList<Invoice> all,
-                        string? reimburser, string? reportTitle)
+                        string? reimburser, string? reportTitle, bool complianceEnabled)
     {
         var ordered = all.OrderBy(i => i.Category)
                          .ThenBy(i => i.Date)
@@ -130,10 +132,13 @@ public sealed class ReportBuilder : IDisposable
         decimal tAmt = ordered.Sum(x => x.Amount);
         decimal tTax = ordered.Sum(x => x.Tax);
         decimal tTot = ordered.Sum(x => x.Total);
+        // 费用合规：住宿行已按标准截取，tTot 本身就是截取后的合计；
+        // tDeduct 只用于表尾「共核减 ¥X」的说明。
+        decimal tDeduct = ordered.Sum(x => x.Deducted);
 
         // ★ 传入 reportTitle
         DrawCoverHeader(buyer, buyerTax, minD, maxD, ordered.Count, tTot, reimburser, reportTitle);
-        DrawInvoiceTable(ordered, tAmt, tTax, tTot);
+        DrawInvoiceTable(ordered, tAmt, tTax, tTot, tDeduct, complianceEnabled);
         DrawThumbnails(ordered);
 
         _gfx?.Dispose();
@@ -217,7 +222,8 @@ public sealed class ReportBuilder : IDisposable
     }
 
     // ==================== 明细表 ====================
-    private void DrawInvoiceTable(List<Invoice> ordered, decimal tAmt, decimal tTax, decimal tTot)
+    private void DrawInvoiceTable(List<Invoice> ordered, decimal tAmt, decimal tTax, decimal tTot,
+                                  decimal tDeduct, bool complianceEnabled)
     {
         Need(60);
         G.DrawString("Invoice Detail  /  发票明细", FSection, BrushPrimary, new XRect(MX, _y, ContentW, FSection.Height), FmtNearCenter);
@@ -225,6 +231,8 @@ public sealed class ReportBuilder : IDisposable
         G.DrawLine(PenPrimaryThin, MX, _y, MX + ContentW, _y);
         _y += 12;
 
+        // 明细表仍是 7 列；启用合规检查时，住宿那一行的金额/价税合计已按
+        // 「标准 × 晚数」截取，合计随行值走，表外只补一行核减说明。
         var widths = new double[] { 24, 160, 110, 55, 60, 55, ContentW - 464 };
         var headers = new[] { "No.", "开票单位（销售方）", "发票号码", "类别", "金额", "税额", "价税合计" };
         var aligns = new[]
@@ -246,15 +254,24 @@ public sealed class ReportBuilder : IDisposable
             DrawTableRow(cells, widths, aligns, i % 2 == 1);
         }
 
-        // 分类小计
+        // 分类小计（票面口径）
         var groups = ordered.GroupBy(i => i.Category)
                             .Select(g => new { Category = g.Key, Total = g.Sum(x => x.Total) })
                             .OrderByDescending(g => g.Total)
                             .ToList();
 
+        // 只有「勾选了合规检查」并且「确实有超标核减」时才输出这一行；
+        // 未启用合规、或全部未超标，PDF 与旧版完全一致。
+        bool showCompliance = complianceEnabled && tDeduct > 0;
+
+        // 表格尾部（分类小计 / 合规结论 / 合计）当作一个整体预留空间：
+        // 要么全部留在当前页，要么整体翻到下一页，不会出现合计被单独挤走、
+        // 中间留下一大块空白的情况。
+        int tailRows = showCompliance ? 3 : 2;
+        Need(RowH * tailRows);
+
         if (groups.Count > 0)
         {
-            Need(RowH * 2);
             G.DrawRectangle(new XSolidBrush(XColor.FromArgb(248, 249, 250)), MX, _y, ContentW, RowH);
             G.DrawLine(PenLine, MX, _y + RowH, MX + ContentW, _y + RowH);
 
@@ -264,10 +281,26 @@ public sealed class ReportBuilder : IDisposable
             _y += RowH;
         }
 
+        // 费用合规自成一行：白底 + 上下分隔线，靠灰字和分类小计区分开
+        // （两块灰底直接相邻会糊成一大块，看不出是两行）。
+        if (showCompliance)
+        {
+            G.DrawLine(PenLine, MX, _y, MX + ContentW, _y);
+            G.DrawLine(PenLine, MX, _y + RowH, MX + ContentW, _y + RowH);
+
+            int overCount = ordered.Count(x => x.Deducted > 0);
+            string complianceText = $"  费用合规核减：超标 {overCount} 张，共核减 ¥{tDeduct:#,##0.00}（已按标准截取，未计入合计）";
+            var fmtCompliance = new XStringFormat { Alignment = XStringAlignment.Near, LineAlignment = XLineAlignment.Center };
+            G.DrawString(FitText(complianceText, FCell, ContentW - 8), FCell, BrushMuted,
+                         new XRect(MX + 4, _y, ContentW - 8, RowH), fmtCompliance);
+            _y += RowH;
+        }
+
         if (_y + RowH > _ph - MB) { NewPage(); DrawTableHeader(headers, widths, aligns); }
 
         DrawTotalRow(
-            ["", "合计  /  TOTAL", $"{ordered.Count} 张", "", tAmt.ToString("#,##0.00"), tTax.ToString("#,##0.00"), tTot.ToString("#,##0.00")],
+            ["", "合计  /  TOTAL", $"{ordered.Count} 张", "",
+             tAmt.ToString("#,##0.00"), tTax.ToString("#,##0.00"), tTot.ToString("#,##0.00")],
             widths, aligns);
     }
 

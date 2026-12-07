@@ -30,12 +30,14 @@ namespace InvoiceTool.Core;
 /// <summary>
 /// 费用合规检查（可选项，勾选后才执行）：对住宿费发票按地区标准核减。
 /// 北京 / 上海 / 广州 / 深圳 / 三亚：300 元/晚；其他所有地区：200 元/晚。
-/// 超出标准的部分直接剔除——发票按「标准 × 晚数」的额度进入汇总表，
-/// 未超标的住宿费原样计入。
+/// 超出标准的部分不计入报销：住宿那一行的金额直接截取到「标准 × 晚数」，
+/// 分类小计、合计和封面总额都按截取后的值计算；核减额另记在
+/// <see cref="Invoice.Deducted"/> 上，仅供表尾「共核减 ¥X」那句话使用。
 ///
 /// 【晚数怎么定】多晚住宿是常态、单晚不会低于 ¥180，据此三条规则：
 ///   ① 票面 / 备注明确写了天数（共N晚、入住天数、N天M晚、入住-离店日期、间夜、间数）
-///      → 以票面为准；
+///      → 以票面为准；但推算出的天数必须落在 1~30 天。若日期被解析成「离店早于入住」
+///      （年份写错、表格列顺序被 PDF 抽取打乱），补年会得到 363/364 天，一律丢弃。
 ///   ② 但票面线索把单晚摊到 ¥180 以下就不可信——旅行社行程单里「3天2晚」、
 ///      「10月8日-10月10日」这类字样的数字经常不是本张发票的真实晚数。
 ///      例如 ¥243.49 按 2 晚 = ¥121.75/晚，现实中不存在，忽略该线索；
@@ -59,6 +61,9 @@ public static class ComplianceChecker
     /// </summary>
     public const decimal MinNightlyRate = 180m;
 
+    /// <summary>一次住宿的合理晚数上限（超过就视为日期/文本解析错误，不再采信）。</summary>
+    public const int MaxReasonableNights = 30;
+
     /// <summary>对整批发票做合规核减（只动住宿费；直接改写金额，超标部分丢弃）。</summary>
     public static void Apply(IReadOnlyList<Invoice> invoices, ILogSink? log = null)
     {
@@ -81,23 +86,38 @@ public static class ComplianceChecker
             decimal cap = std * nights;
             if (inv.Total <= cap)
             {
+                inv.Deducted = 0m;
                 log?.Info($"      [费用合规] {inv.SellerName}：{region}标准 ¥{std}/晚 × {nights}晚"
                         + $"（{nightsSource}）= 上限 ¥{cap:#,##0.00}，实际 ¥{inv.Total:#,##0.00}，未超标");
                 continue;
             }
 
-            // 超标：超出部分直接丢弃，按标准额度入汇总表。
-            // 税额保持票面不变，核减落在不含税金额上（价税合计 = 核减后金额 + 税额）。
+            // 超标：行内直接截取到「标准 × 晚数」的额度，汇总表（分类小计、合计、封面）
+            // 用的都是截取后的金额，超标部分不进表。
+            // 核减额另记在 Deducted 上，仅用于表尾那句「共核减 ¥X」的说明。
             decimal actual = inv.Total;
             decimal excess = actual - cap;
-            inv.Amount = Math.Max(0m, inv.Amount - excess);
+            inv.Deducted = excess;
+
+            // 把这一行整体截到上限：价税合计 = 标准 × 晚数，金额 = 上限 − 税额。
+            // 正常住宿票税额远小于上限；极端情况（税额本身就超过上限）就整行压到上限、金额记 0，
+            // 保证「金额 + 税额 = 价税合计 ≤ 标准」这个恒等式不被破坏。
+            if (inv.Tax >= cap)
+            {
+                inv.Amount = 0m;
+                inv.Tax = cap;
+            }
+            else
+            {
+                inv.Amount = cap - inv.Tax;
+            }
             inv.Total = inv.Amount + inv.Tax;
 
             overCount++;
             deducted += excess;
             log?.Warn($"      [费用合规] ⚠ 超标核减：{inv.SellerName}（{region}标准 ¥{std}/晚 × {nights}晚"
-                    + $"（{nightsSource}）= 上限 ¥{cap:#,##0.00}，实际 ¥{actual:#,##0.00}），"
-                    + $"超出 ¥{excess:#,##0.00} 不计入，按 ¥{inv.Total:#,##0.00} 入汇总表");
+                    + $"（{nightsSource}）= 上限 ¥{cap:#,##0.00}，票面 ¥{actual:#,##0.00}），"
+                    + $"超出 ¥{excess:#,##0.00} 不计入，按 ¥{inv.Total:#,##0.00} 入表");
         }
 
         if (hotelCount == 0)
@@ -125,7 +145,8 @@ public static class ComplianceChecker
     /// <summary>
     /// 识别住宿晚数：
     /// ① 票面 / 备注明确天数（共N晚、入住天数、N天M晚、入住-离店日期、间夜、间数）——
-    ///    但单晚必须落在现实区间 [¥180, 每晚标准] 才采信，摊得太碎或摊得比标准还贵都不真实；
+    ///    但推算出的天数必须落在 1~30 天、单晚不低于 ¥180 才采信（摊得太碎的线索不可信）；
+    ///    **不校验「单晚高于标准」**——明示天数的超标住宿正是要核减的对象；
     /// ② 票面没写、或被 ① 否决 → 按总额推断（¥594→3晚、¥376→2晚、¥243.49→1晚）；
     /// ③ 兜底 1 晚。
     /// </summary>
@@ -135,10 +156,20 @@ public static class ComplianceChecker
             ? inv.Description
             : inv.RawText + "\n" + inv.Description;
 
-        // ---- ① 票面 / 备注明确天数：单晚须落在 [¥180, 标准] 现实区间才采信 ----
+        // ---- ① 票面 / 备注明确天数：天数和单晚下限都要过校验才采信 ----
         string? rejected = null;
         foreach (var (n, label) in StatedNightCandidates(text))
         {
+            // 先卡绝对区间：日期推算出来的天数可能因为「离店早于入住」「年份写错」
+            // 被 e.AddYears(1) 补成 363/364 天，这类值必须整条丢弃——否则
+            // 单晚 = 总额/364 会变成几毛钱，而 ClampNights 又会把它封顶成 30 晚，
+            // 直接把上限抬高 30 倍。
+            if (n < 1 || n > MaxReasonableNights)
+            {
+                rejected ??= $"票面「{label}」推算出 {n} 天，超出 1~{MaxReasonableNights} 天的合理范围已忽略";
+                continue;
+            }
+
             if (n <= 1)
                 return ClampNights(n, label, out source);
 
@@ -146,12 +177,15 @@ public static class ComplianceChecker
                 return ClampNights(n, label, out source);
 
             decimal per = inv.Total / n;
-            if (per >= MinNightlyRate && per <= std)
+
+            // 只校验下限：单晚摊到 ¥180 以下说明这条天数线索不可信（行程单常见）。
+            // **不校验上限**——票面写了 3 晚、单晚 ¥500 正是「超标住宿」，
+            // 交给 cap = 标准 × 晚数 去核减；若在这里否掉线索转而按金额反推，
+            // 反而会把 ¥1500/3晚 猜成 8 晚、判定成未超标，导致漏核减。
+            if (per >= MinNightlyRate)
                 return ClampNights(n, label, out source);
 
-            rejected ??= per < MinNightlyRate
-                ? $"票面「{n}晚」单晚仅 ¥{per:#,##0.00}（低于 ¥{MinNightlyRate:0}/晚下限）已忽略"
-                : $"票面「{n}晚」单晚 ¥{per:#,##0.00} 高于标准 ¥{std:#,##0.00}/晚（与总额不符）已忽略";
+            rejected ??= $"票面「{n}晚」单晚仅 ¥{per:#,##0.00}（低于 ¥{MinNightlyRate:0}/晚下限）已忽略";
         }
 
         // ---- ② 按总额推断（核心）：优先取单晚不超标准的晚数 ----
@@ -178,7 +212,7 @@ public static class ComplianceChecker
     private static int MoneyNights(decimal total, decimal std, out decimal perNight)
     {
         var feasible = new List<int>();
-        for (int k = 1; k <= 30; k++)
+        for (int k = 1; k <= MaxReasonableNights; k++)
         {
             if (total / k < MinNightlyRate) break;
             feasible.Add(k);
@@ -265,8 +299,8 @@ public static class ComplianceChecker
     private static int ClampNights(int n, string source, out string usedSource)
     {
         // 合理区间 1~30 晚：解析出 0 或负数按 1 晚，离谱大值多半是误读，按 30 晚封顶
-        usedSource = n <= 0 || n > 30 ? source + "，晚数超出合理范围已修正" : source;
-        return Math.Clamp(n <= 0 ? 1 : n, 1, 30);
+        usedSource = n <= 0 || n > MaxReasonableNights ? source + "，晚数超出合理范围已修正" : source;
+        return Math.Clamp(n <= 0 ? 1 : n, 1, MaxReasonableNights);
     }
 
     /// <summary>从文本里找入住-离店日期区间，返回入住日期（年份用 2000 占位，跨年自动补）。</summary>
