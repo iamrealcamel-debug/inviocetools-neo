@@ -239,22 +239,22 @@ public static class ComplianceChecker
     private static IEnumerable<(int N, string Label)> StatedNightCandidates(string text)
     {
         // 1) 票面直接写「共2晚 / 计2晚 / 住3晚 / 连住2晚 / 入住3晚」
-        var m = Regex.Match(text, @"(?:共|计|合计|连住|入住|住宿|住)\s*(\d{1,2})\s*晚");
+        var m = Rx.First(text, @"(?:共|计|合计|连住|入住|住宿|住)\s*(\d{1,2})\s*晚");
         if (m.Success) yield return (int.Parse(m.Groups[1].Value), "票面注明N晚");
 
         // 2) 备注里的入住天数：「入住天数：3」「住宿晚数：3」「住店天数：3」
-        m = Regex.Match(text, @"(?:入住|住宿|住店)(?:天数|晚数|日数)\s*[：:]?\s*(\d{1,2})");
+        m = Rx.First(text, @"(?:入住|住宿|住店)(?:天数|晚数|日数)\s*[：:]?\s*(\d{1,2})");
         if (m.Success) yield return (int.Parse(m.Groups[1].Value), "备注注明入住天数");
 
         // 3) 「3天2晚 / 2晚3天」按晚数算
-        m = Regex.Match(text, @"(\d{1,2})\s*[天日]\s*(\d{1,2})\s*晚");
+        m = Rx.First(text, @"(\d{1,2})\s*[天日]\s*(\d{1,2})\s*晚");
         if (m.Success) yield return (int.Parse(m.Groups[2].Value), "票面「N天M晚」取晚数");
 
-        m = Regex.Match(text, @"(\d{1,2})\s*晚\s*(\d{1,2})\s*[天日]");
+        m = Rx.First(text, @"(\d{1,2})\s*晚\s*(\d{1,2})\s*[天日]");
         if (m.Success) yield return (int.Parse(m.Groups[1].Value), "票面「N晚M天」取晚数");
 
         // 4) 入住-离店日期区间（含「入住时间…离店/退房时间…」成对写法）
-        m = Regex.Match(text,
+        m = Rx.First(text,
               @"入住(?:日期|时间)?\s*[：:]?\s*(?:(\d{4})[-/.年])?(\d{1,2})[-/.月](\d{1,2})日?"
             + @"[\s\S]{0,40}?(?:离店|退房|离开)(?:日期|时间)?\s*[：:]?\s*(?:(\d{4})[-/.年])?(\d{1,2})[-/.月](\d{1,2})日?");
         if (m.Success)
@@ -278,7 +278,7 @@ public static class ComplianceChecker
             (@"间夜(?:数)?\s*[：:]?\s*(\d{1,2})", "按票面间夜数推算"),
         })
         {
-            m = Regex.Match(text, pat);
+            m = Rx.First(text, pat);
             if (m.Success) yield return (int.Parse(m.Groups[1].Value), label);
         }
 
@@ -290,7 +290,7 @@ public static class ComplianceChecker
             (@"(?:入住|住宿)?人数\s*[：:]?\s*(\d{1,2})", "按票面人数推算"),
         })
         {
-            m = Regex.Match(text, pat);
+            m = Rx.First(text, pat);
             if (m.Success) yield return (int.Parse(m.Groups[1].Value), label);
         }
     }
@@ -352,7 +352,7 @@ public static class ComplianceChecker
         end = null;
 
         // 「2024年10月1日-2024年10月3日」/「10月1日—10月3日」
-        var m = Regex.Match(text, @"(?:(\d{4})[-/.年])?(\d{1,2})月(\d{1,2})日\s*[-—~至]+\s*(?:(\d{4})[-/.年])?(\d{1,2})月(\d{1,2})日");
+        var m = Rx.First(text, @"(?:(\d{4})[-/.年])?(\d{1,2})月(\d{1,2})日\s*[-—~至]+\s*(?:(\d{4})[-/.年])?(\d{1,2})月(\d{1,2})日");
         if (m.Success)
         {
             int y1 = m.Groups[1].Success ? int.Parse(m.Groups[1].Value) : 2000;
@@ -366,7 +366,7 @@ public static class ComplianceChecker
         }
 
         // 「2024/10/1 - 2024/10/3」
-        m = Regex.Match(text, @"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\s*[-—~至]+\s*(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})");
+        m = Rx.First(text, @"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\s*[-—~至]+\s*(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})");
         if (m.Success)
         {
             if (TryDate(m.Groups[1], m.Groups[2], m.Groups[3], out var s) && TryDate(m.Groups[4], m.Groups[5], m.Groups[6], out var e))

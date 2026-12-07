@@ -222,7 +222,7 @@ public sealed class AiClient
             {
                 // 只截取并展示发给 AI 的 PDF 原文（前 120 个字符），把换行压成空格
                 string shortText = text.Length > 120 ? text[..120] + "..." : text;
-                shortText = Regex.Replace(shortText, @"\s+", " ");
+                shortText = Rx.Replace(shortText, @"\s+", " ");
                 _log.Info($"      [PDF原文] {shortText}");
             }
 
@@ -443,7 +443,7 @@ public sealed class AiClient
                 string totalStr = inv.Total.ToString("0.00");
                 if (!raw.Contains(totalStr))
                 {
-                    var tm = Regex.Match(raw, @"小\s*写[^\d]{0,40}?[¥￥]?\s*(\d[\d,]*(?:\.\d{1,2})?)");
+                    var tm = Rx.First(raw, @"小\s*写[^\d]{0,40}?[¥￥]?\s*(\d[\d,]*(?:\.\d{1,2})?)");
                     if (tm.Success)
                     {
                         decimal fallback = decimal.TryParse(tm.Groups[1].Value.Replace(",", ""), out var fv) ? fv : 0m;

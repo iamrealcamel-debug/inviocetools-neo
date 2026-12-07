@@ -412,6 +412,9 @@ public sealed class MainViewModel : ObservableObject, ILogSink
 
             Write(LogLevel.Info, "");
 
+            // 正则统一走 Rx 封装（带 200ms 超时保护）；Sink 只在这里注入一次，
+            // 超时降级时才能把提示写进界面日志（同一模式只报一条）。
+            Rx.Sink = this;
             var processor = new InvoiceBatchProcessor(this, ai);
 
             // 把「目录里一共几个 / 跳过几个 / 实际处理几个」都说清楚，

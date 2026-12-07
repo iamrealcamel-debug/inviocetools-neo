@@ -67,14 +67,14 @@ public sealed class InvoiceParser
 
         // 发票号码提取：优先用「发票号码」标签精确定位；
         // 只有标签找不到时才退回「任何 20 位数字」，并排除银行账号附近的数字。
-        var allNumbers = Regex.Matches(text, @"(?:发票号码|发票号|票据号|客票号|发票代码)\s*[：:]?\s*(\d{8,25})")
+        var allNumbers = Rx.All(text, @"(?:发票号码|发票号|票据号|客票号|发票代码)\s*[：:]?\s*(\d{8,25})")
             .Select(m => m.Groups[1].Value).Distinct().ToList();
 
         if (allNumbers.Count == 0)
         {
             // 宽泛模式：找 20 位数字，但排除「银行账号 / 开户行 / 账号」后面的数字
             var broad = new List<string>();
-            foreach (Match m in Regex.Matches(text, @"(?<!\d)(\d{20})(?!\d)"))
+            foreach (Match m in Rx.All(text, @"(?<!\d)(\d{20})(?!\d)"))
             {
                 // 看匹配位置前 30 个字符里有没有「银行」「账号」「开户」，有就是银行账号
                 int start = Math.Max(0, m.Index - 30);
@@ -91,7 +91,7 @@ public sealed class InvoiceParser
 
         if (text.Contains("汇总") || text.Contains("统计表") || text.Contains("明细表"))
         {
-            var amounts = Regex.Matches(text, @"\d+\.\d{2}").Count;
+            var amounts = Rx.All(text, @"\d+\.\d{2}").Count;
             if (amounts >= 3)
                 return ParseResult.Fail(ParseStatus.MultiNumber, "疑似汇总表/非单张发票");
         }
@@ -132,14 +132,14 @@ public sealed class InvoiceParser
     private static int ScoreInvoice(string text)
     {
         int score = 0;
-        if (Regex.IsMatch(text, @"发票号码\s*[：:]?\s*\d{8,25}")) score += 3;
-        if (Regex.IsMatch(text, @"\*[^\r\n*]{2,20}\*")) score += 2;
-        if (Regex.IsMatch(text, @"价税合计|小\s*写")) score += 1;
-        if (Regex.IsMatch(text, @"开票日期")) score += 1;
-        if (Regex.IsMatch(text, @"购买方")) score += 1;
-        if (Regex.IsMatch(text, @"销售方|开票单位")) score += 1;
-        if (Regex.IsMatch(text, @"统一社会信用代码|纳税人识别号")) score += 1;
-        if (Regex.IsMatch(text, @"税率|税额")) score += 1;
+        if (Rx.Test(text, @"发票号码\s*[：:]?\s*\d{8,25}")) score += 3;
+        if (Rx.Test(text, @"\*[^\r\n*]{2,20}\*")) score += 2;
+        if (Rx.Test(text, @"价税合计|小\s*写")) score += 1;
+        if (Rx.Test(text, @"开票日期")) score += 1;
+        if (Rx.Test(text, @"购买方")) score += 1;
+        if (Rx.Test(text, @"销售方|开票单位")) score += 1;
+        if (Rx.Test(text, @"统一社会信用代码|纳税人识别号")) score += 1;
+        if (Rx.Test(text, @"税率|税额")) score += 1;
         return score;
     }
 
@@ -155,12 +155,12 @@ public sealed class InvoiceParser
         };
         foreach (var p in patterns)
         {
-            var m = Regex.Match(text, p);
+            var m = Rx.First(text, p);
             if (m.Success) return m.Groups[1].Value;
         }
         if (text.Contains("发票") || text.Contains("电子发票"))
         {
-            var m = Regex.Match(text, @"(?<!\d)(\d{20})(?!\d)");
+            var m = Rx.First(text, @"(?<!\d)(\d{20})(?!\d)");
             if (m.Success) return m.Groups[1].Value;
         }
         return null;
@@ -169,56 +169,56 @@ public sealed class InvoiceParser
     // ==================== 本地正则解析 ====================
     private static Invoice? ParseWithRegex(string text, string path)
     {
-        string compact = Regex.Replace(text, @"\s+", "");
+        string compact = Rx.Replace(text, @"\s+", "");
         var inv = new Invoice { FilePath = path };
 
         var num = ExtractInvoiceNumber(text);
         if (string.IsNullOrEmpty(num)) return null;
         inv.Number = num;
 
-        var m = Regex.Match(compact, @"开票日期[：:]?(\d{4})年(\d{1,2})月(\d{1,2})日");
-        if (!m.Success) m = Regex.Match(compact, @"开票日期[：:]?(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})");
-        if (!m.Success) m = Regex.Match(compact, @"(\d{4})年(\d{1,2})月(\d{1,2})日");
-        if (!m.Success) m = Regex.Match(compact, @"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})");
+        var m = Rx.First(compact, @"开票日期[：:]?(\d{4})年(\d{1,2})月(\d{1,2})日");
+        if (!m.Success) m = Rx.First(compact, @"开票日期[：:]?(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})");
+        if (!m.Success) m = Rx.First(compact, @"(\d{4})年(\d{1,2})月(\d{1,2})日");
+        if (!m.Success) m = Rx.First(compact, @"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})");
         inv.Date = m.Success
             ? new DateTime(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value))
             : DateTime.Today;
 
-        var bn = Regex.Match(text, @"购买方信息[\s\S]{0,1000}?名称\s*[：:]?\s*([^\r\n]+)");
+        var bn = Rx.First(text, @"购买方信息[\s\S]{0,1000}?名称\s*[：:]?\s*([^\r\n]+)");
         if (bn.Success) inv.BuyerName = CleanName(bn.Groups[1].Value);
         if (string.IsNullOrEmpty(inv.BuyerName) || IsHeaderText(inv.BuyerName))
         {
-            foreach (Match mm in Regex.Matches(text, @"名称\s*[：:]?\s*([^\r\n]+)"))
+            foreach (Match mm in Rx.All(text, @"名称\s*[：:]?\s*([^\r\n]+)"))
             {
                 string v = CleanName(mm.Groups[1].Value);
                 if (v.Length > 0 && !IsHeaderText(v)) { inv.BuyerName = v; break; }
             }
         }
 
-        var sn = Regex.Match(text, @"销售方信息[\s\S]{0,1000}?名称\s*[：:]?\s*([^\r\n]+)");
+        var sn = Rx.First(text, @"销售方信息[\s\S]{0,1000}?名称\s*[：:]?\s*([^\r\n]+)");
         if (sn.Success) inv.SellerName = CleanName(sn.Groups[1].Value);
         if (string.IsNullOrEmpty(inv.SellerName) || IsHeaderText(inv.SellerName))
         {
-            foreach (Match mm in Regex.Matches(text, @"名称\s*[：:]?\s*([^\r\n]+)"))
+            foreach (Match mm in Rx.All(text, @"名称\s*[：:]?\s*([^\r\n]+)"))
             {
                 string v = CleanName(mm.Groups[1].Value);
                 if (v.Length > 0 && !IsHeaderText(v) && v != inv.BuyerName) { inv.SellerName = v; break; }
             }
         }
 
-        var bt = Regex.Match(text, @"购买方信息[\s\S]{0,1000}?(?:统一社会信用代码|纳税人识别号)[\s\S]{0,30}?[：:]\s*([0-9A-Za-z]{15,20})");
+        var bt = Rx.First(text, @"购买方信息[\s\S]{0,1000}?(?:统一社会信用代码|纳税人识别号)[\s\S]{0,30}?[：:]\s*([0-9A-Za-z]{15,20})");
         if (bt.Success) inv.BuyerTaxId = bt.Groups[1].Value.ToUpperInvariant();
         if (string.IsNullOrEmpty(inv.BuyerTaxId))
         {
-            var bt2 = Regex.Match(text, @"(?:统一社会信用代码|纳税人识别号)[\s\S]{0,30}?[：:]\s*([0-9A-Za-z]{15,20})");
+            var bt2 = Rx.First(text, @"(?:统一社会信用代码|纳税人识别号)[\s\S]{0,30}?[：:]\s*([0-9A-Za-z]{15,20})");
             if (bt2.Success) inv.BuyerTaxId = bt2.Groups[1].Value.ToUpperInvariant();
         }
 
-        var st = Regex.Match(text, @"销售方信息[\s\S]{0,1000}?(?:统一社会信用代码|纳税人识别号)[\s\S]{0,30}?[：:]\s*([0-9A-Za-z]{15,20})");
+        var st = Rx.First(text, @"销售方信息[\s\S]{0,1000}?(?:统一社会信用代码|纳税人识别号)[\s\S]{0,30}?[：:]\s*([0-9A-Za-z]{15,20})");
         if (st.Success) inv.SellerTaxId = st.Groups[1].Value.ToUpperInvariant();
         if (string.IsNullOrEmpty(inv.SellerTaxId) || inv.SellerTaxId == inv.BuyerTaxId)
         {
-            foreach (Match mm in Regex.Matches(text, @"(?:统一社会信用代码|纳税人识别号)[\s\S]{0,30}?[：:]\s*([0-9A-Za-z]{15,20})"))
+            foreach (Match mm in Rx.All(text, @"(?:统一社会信用代码|纳税人识别号)[\s\S]{0,30}?[：:]\s*([0-9A-Za-z]{15,20})"))
             {
                 string v = mm.Groups[1].Value.ToUpperInvariant();
                 if (v != inv.BuyerTaxId) { inv.SellerTaxId = v; break; }
@@ -226,19 +226,19 @@ public sealed class InvoiceParser
         }
 
         decimal rate = 0.06m;
-        if (Regex.IsMatch(text, @"不征税|免税|零税率"))
+        if (Rx.Test(text, @"不征税|免税|零税率"))
         {
             rate = 0m;
         }
         else
         {
-            var rm = Regex.Match(text, @"(\d+(?:\.\d+)?)\s*%");
+            var rm = Rx.First(text, @"(\d+(?:\.\d+)?)\s*%");
             if (rm.Success) rate = ParseDec(rm.Groups[1].Value) / 100m;
         }
 
         decimal total = 0;
         // ① 先认标签：「小写」「价税合计」（价税合计常写成「价税合计（大写）… （小写）¥100.00」）
-        var tm = Regex.Match(text, @"(?:小\s*写|价税合计)[^\d]{0,40}?[¥￥]?\s*(\d[\d,]*(?:\.\d{1,2})?)");
+        var tm = Rx.First(text, @"(?:小\s*写|价税合计)[^\d]{0,40}?[¥￥]?\s*(\d[\d,]*(?:\.\d{1,2})?)");
         if (tm.Success) total = ParseDec(tm.Groups[1].Value);
 
         // ② 标签找不到时，只认带 ¥/￥ 前缀的金额，并取**最后一个**——
@@ -246,7 +246,7 @@ public sealed class InvoiceParser
         //    不含税金额甚至大写数字旁的数值误当合计（例如单价 5000、合计 3800 的票）。
         if (total == 0)
         {
-            var money = Regex.Matches(text, @"[¥￥]\s*(\d[\d,]*(?:\.\d{1,2}))");
+            var money = Rx.All(text, @"[¥￥]\s*(\d[\d,]*(?:\.\d{1,2}))");
             if (money.Count > 0) total = ParseDec(money[^1].Groups[1].Value);
         }
 
@@ -273,7 +273,7 @@ public sealed class InvoiceParser
         inv.Rate = rate;
 
         var segs = new List<string>();
-        foreach (Match mm in Regex.Matches(text, @"\*([^*\r\n]+)"))
+        foreach (Match mm in Rx.All(text, @"\*([^*\r\n]+)"))
         {
             string s = mm.Groups[1].Value;
             int di = FirstDigit(s);
@@ -294,10 +294,10 @@ public sealed class InvoiceParser
         {
             case "机票款":
                 {
-                    var pax = Regex.Match(text, @"乘机人\s*[：:]\s*([^\s；;，,、\r\n]+)");
-                    var fl = Regex.Match(text, @"航班\s*[：:]\s*([^\s；;，,、\r\n]+)");
-                    var fno = Regex.Match(text, @"航班号\s*[：:]\s*([A-Za-z0-9]+)");
-                    var dep = Regex.Match(text, @"起飞时间\s*[：:]\s*([0-9]{4}-[0-9]{2}-[0-9]{2})");
+                    var pax = Rx.First(text, @"乘机人\s*[：:]\s*([^\s；;，,、\r\n]+)");
+                    var fl = Rx.First(text, @"航班\s*[：:]\s*([^\s；;，,、\r\n]+)");
+                    var fno = Rx.First(text, @"航班号\s*[：:]\s*([A-Za-z0-9]+)");
+                    var dep = Rx.First(text, @"起飞时间\s*[：:]\s*([0-9]{4}-[0-9]{2}-[0-9]{2})");
                     var parts = new List<string>();
                     if (fl.Success) parts.Add(fl.Groups[1].Value.Replace("-", "→"));
                     if (fno.Success) parts.Add("航班" + fno.Groups[1].Value);
@@ -308,7 +308,7 @@ public sealed class InvoiceParser
             case "保险费":
                 {
                     string policy = "";
-                    var pol = Regex.Match(text, @"保单号\s*[：:]\s*([A-Za-z0-9]+)");
+                    var pol = Rx.First(text, @"保单号\s*[：:]\s*([A-Za-z0-9]+)");
                     if (pol.Success) policy = pol.Groups[1].Value;
                     else
                     {
@@ -316,7 +316,7 @@ public sealed class InvoiceParser
                         if (ri >= 0)
                         {
                             string tail = text.Substring(ri, Math.Min(200, text.Length - ri));
-                            var pm = Regex.Match(tail, @"([0-9A-Za-z]{15,25})");
+                            var pm = Rx.First(tail, @"([0-9A-Za-z]{15,25})");
                             if (pm.Success) policy = pm.Groups[1].Value;
                         }
                     }
@@ -325,14 +325,14 @@ public sealed class InvoiceParser
                 }
             case "住宿费":
                 {
-                    var stay = Regex.Match(text, @"(\d{1,2}月\d{1,2}日\s*[-—~至]\s*\d{1,2}月\d{1,2}日[^\r\n]*)");
+                    var stay = Rx.First(text, @"(\d{1,2}月\d{1,2}日\s*[-—~至]\s*\d{1,2}月\d{1,2}日[^\r\n]*)");
                     string d = stay.Success ? stay.Groups[1].Value : "";
-                    d = Regex.Replace(d, @"[，,]\s*共计[^\r\n，,。]*", "");
+                    d = Rx.Replace(d, @"[，,]\s*共计[^\r\n，,。]*", "");
                     return d.Trim();
                 }
             default:
                 {
-                    var pax = Regex.Match(text, @"乘机人\s*[：:]\s*([^\s；;，,、\r\n]+)");
+                    var pax = Rx.First(text, @"乘机人\s*[：:]\s*([^\s；;，,、\r\n]+)");
                     return pax.Success ? "乘机人：" + pax.Groups[1].Value : inv.ItemName;
                 }
         }
