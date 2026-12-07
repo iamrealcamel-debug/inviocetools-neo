@@ -36,8 +36,9 @@ namespace InvoiceTool.Core;
 ///
 /// 【晚数怎么定】多晚住宿是常态、单晚不会低于 ¥180，据此三条规则：
 ///   ① 票面 / 备注明确写了天数（共N晚、入住天数、N天M晚、入住-离店日期、间夜、间数）
-///      → 以票面为准；但推算出的天数必须落在 1~30 天。若日期被解析成「离店早于入住」
-///      （年份写错、表格列顺序被 PDF 抽取打乱），补年会得到 363/364 天，一律丢弃。
+///      → 以票面为准；但推算出的天数必须落在 1~30 天。
+///      日期线索另行处理（<see cref="TryNightsFromDates"/>）：离店早于入住时不盲目补年，
+///      而是先按「跨年」解释、再按「两列顺序被抽反」解释，都得不出 1~30 天才整条丢弃。
 ///   ② 但票面线索把单晚摊到 ¥180 以下就不可信——旅行社行程单里「3天2晚」、
 ///      「10月8日-10月10日」这类字样的数字经常不是本张发票的真实晚数。
 ///      例如 ¥243.49 按 2 晚 = ¥121.75/晚，现实中不存在，忽略该线索；
@@ -160,13 +161,13 @@ public static class ComplianceChecker
         string? rejected = null;
         foreach (var (n, label) in StatedNightCandidates(text))
         {
-            // 先卡绝对区间：日期推算出来的天数可能因为「离店早于入住」「年份写错」
-            // 被 e.AddYears(1) 补成 363/364 天，这类值必须整条丢弃——否则
-            // 单晚 = 总额/364 会变成几毛钱，而 ClampNights 又会把它封顶成 30 晚，
-            // 直接把上限抬高 30 倍。
+            // 兜底区间校验：日期线索已在上游按「跨年 / 两列抽反」规则过滤，走到这里
+            // 只剩文本里的离谱数字（如「共 45 晚」「间夜 60」），不采信。
+            // 日期类线索静默跳过，不在日志里印一个让人困惑的天数。
             if (n < 1 || n > MaxReasonableNights)
             {
-                rejected ??= $"票面「{label}」推算出 {n} 天，超出 1~{MaxReasonableNights} 天的合理范围已忽略";
+                if (!label.Contains("日期"))
+                    rejected ??= $"票面「{label}」推算出 {n} 天，不合理已忽略";
                 continue;
             }
 
@@ -260,17 +261,15 @@ public static class ComplianceChecker
         {
             int y1 = m.Groups[1].Success ? int.Parse(m.Groups[1].Value) : 2000;
             int y2 = m.Groups[4].Success ? int.Parse(m.Groups[4].Value) : y1;
-            if (TryDate(y1, m.Groups[2], m.Groups[3], out var s) && TryDate(y2, m.Groups[5], m.Groups[6], out var e))
-            {
-                if (e < s) e = e.AddYears(1);
-                yield return ((e - s).Days, "按入住-离店日期推算");
-            }
+            if (TryDate(y1, m.Groups[2], m.Groups[3], out var s) && TryDate(y2, m.Groups[5], m.Groups[6], out var e)
+                && TryNightsFromDates(s, e, out int dn))
+                yield return (dn, "按入住-离店日期推算");
         }
 
         // 「10月1日-10月3日」/「2024/10/1 至 2024/10/3」
         var start = MatchDate(text, out var end);
-        if (start != null)
-            yield return ((end!.Value - start.Value).Days, "按入住-离店日期推算");
+        if (start != null && TryNightsFromDates(start.Value, end!.Value, out int dn2))
+            yield return (dn2, "按入住-离店日期推算");
 
         // 5) 间夜（1 间夜 ≈ 1 晚）
         foreach (var (pat, label) in new[]
@@ -296,6 +295,50 @@ public static class ComplianceChecker
         }
     }
 
+    /// <summary>
+    /// 由「入住日期 + 离店日期」推住宿晚数。返回 false 表示这对日期不能用，
+    /// 调用方应整条丢弃（改按金额推算），不要在日志里报一个离谱的天数。
+    ///
+    /// 三种情况：
+    ///   · 离店晚于入住、间隔 1~30 天 → 直接用；
+    ///   · 离店早于入住 → 先按跨年解释（12/30 → 次年 1/2，2 晚），
+    ///     仍不行再按「两列被 PDF 抽反」解释（9/16 入住、9/17 离店被读反成 9/17 → 9/16，
+    ///     对调后 1 晚）。以前这里是无条件 AddYears(1)，于是 1 天的住宿被算成 364 天；
+    ///   · 间隔超过 30 天 → 不是一次住宿（或年份/月份串了），整条丢弃。
+    /// </summary>
+    private static bool TryNightsFromDates(DateTime checkIn, DateTime checkOut, out int nights)
+    {
+        nights = 0;
+        int diff = (checkOut - checkIn).Days;
+
+        if (diff >= 1 && diff <= MaxReasonableNights)
+        {
+            nights = diff;
+            return true;
+        }
+
+        if (diff < 1)
+        {
+            // ① 真跨年：12 月入住、次年 1 月离店
+            int crossYear = (checkOut.AddYears(1) - checkIn).Days;
+            if (crossYear >= 1 && crossYear <= MaxReasonableNights)
+            {
+                nights = crossYear;
+                return true;
+            }
+
+            // ② 两列顺序被抽反：把入住/离店对调
+            int swapped = (checkIn - checkOut).Days;
+            if (swapped >= 1 && swapped <= MaxReasonableNights)
+            {
+                nights = swapped;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static int ClampNights(int n, string source, out string usedSource)
     {
         // 合理区间 1~30 晚：解析出 0 或负数按 1 晚，离谱大值多半是误读，按 30 晚封顶
@@ -316,7 +359,7 @@ public static class ComplianceChecker
             int y2 = m.Groups[4].Success ? int.Parse(m.Groups[4].Value) : y1;
             if (TryDate(y1, m.Groups[2], m.Groups[3], out var s) && TryDate(y2, m.Groups[5], m.Groups[6], out var e))
             {
-                if (e < s) e = e.AddYears(1);
+                // 不在这里补年：跨年 / 两列抽反都交给 TryNightsFromDates 判断
                 end = e;
                 return s;
             }
@@ -328,7 +371,7 @@ public static class ComplianceChecker
         {
             if (TryDate(m.Groups[1], m.Groups[2], m.Groups[3], out var s) && TryDate(m.Groups[4], m.Groups[5], m.Groups[6], out var e))
             {
-                if (e < s) e = e.AddYears(1);
+                // 不在这里补年：跨年 / 两列抽反都交给 TryNightsFromDates 判断
                 end = e;
                 return s;
             }
@@ -343,3 +386,4 @@ public static class ComplianceChecker
     private static bool TryDate(Group year, Group month, Group day, out DateTime d)
         => DateTime.TryParse($"{year.Value}-{month.Value}-{day.Value}", out d);
 }
+//（注：内容由AI生成）

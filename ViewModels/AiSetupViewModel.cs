@@ -264,14 +264,19 @@ public sealed class AiSetupViewModel : ObservableObject
             return false;
         }
 
-        if (key.Length == 0 && !prov.KeyOptional)
+        cfg.Provider = prov.Id;
+        cfg.ApiBase = apiBase.TrimEnd('/');
+
+        // 空密钥只在两种情况下允许：本地模型（KeyOptional），或者 DeepSeek 官方地址（吃内置密钥）。
+        // 选了别家服务商、或把 DeepSeek 的地址改成中转，就必须自己填 Key——内置 key 不外发。
+        if (key.Length == 0 && !prov.KeyOptional && !AiClient.CanUseBuiltInKey(cfg))
         {
-            error = $"请填写 {prov.ShortName} 的 API Key";
+            error = prov.Id == "deepseek"
+                ? "请填写 API Key（接口地址改成中转后，内置密钥不再生效）"
+                : $"请填写 {prov.ShortName} 的 API Key";
             return false;
         }
 
-        cfg.Provider = prov.Id;
-        cfg.ApiBase = apiBase.TrimEnd('/');
         cfg.Model = model;
         cfg.ApiKey = key;
         cfg.Enabled = EnableAi;
@@ -295,7 +300,7 @@ public sealed class AiSetupViewModel : ObservableObject
 
         var (ok, message) = await Task.Run(() =>
         {
-            var r = AiClient.TestConnection(baseUrl, model, key, out var m);
+            var r = AiClient.TestConnection(baseUrl, model, key, out var m, cfg.Provider);
             return (r, m);
         }).ConfigureAwait(true);
 

@@ -39,6 +39,12 @@ public sealed class AiClient
     // 可选：想给客户内置一个 Key，就把 Key 用 Base64 编码后填到这里；留空 = 由用户自己填写。
     private const string BuiltInKeyBase64 = "c2stMjM1MjRmNGI1NjMwNDQ3ODgyOTJiMzA4NDEzZGYyZDE=";
 
+    // 内置密钥只属于 DeepSeek：只有「服务商 = deepseek」且「接口地址确实是 DeepSeek 官方域名」时才能用。
+    // 否则用户在设置里改选别家、或把接口地址换成第三方中转，程序会把内置 key 当 Bearer 令牌发给对方，
+    // 等于把钥匙交给任意中转站。
+    private const string BuiltInProviderId = "deepseek";
+    private const string BuiltInApiHost = "api.deepseek.com";
+
     private readonly ILogSink _log;
     private readonly string _apiKey;
     private readonly string _apiBase;
@@ -57,14 +63,19 @@ public sealed class AiClient
         var key = config.ApiKey;
         Source = config.Source;
 
-        if (string.IsNullOrEmpty(key) && !string.IsNullOrWhiteSpace(BuiltInKeyBase64))
+        if (string.IsNullOrEmpty(key))
         {
-            try
+            if (CanUseBuiltInKey(config, _apiBase))
             {
-                key = Encoding.UTF8.GetString(Convert.FromBase64String(BuiltInKeyBase64));
+                key = BuiltInKeyText();
                 Source = "内置";
             }
-            catch { key = ""; }
+            else if (HasBuiltInKey)
+            {
+                // 大部分「自定义 / 硅基流动 / 第三方中转」走到这里：内置 key 不外发，交给用户自己填。
+                _log.Info($"[AI] 内置密钥仅限 DeepSeek 官方接口（{BuiltInApiHost}），"
+                        + $"当前为 {ProviderName} / {_apiBase}，不使用内置密钥");
+            }
         }
 
         _apiKey = key;
@@ -90,6 +101,39 @@ public sealed class AiClient
 
     /// <summary>程序里是否预置了密钥（预置时客户不填也能用）。</summary>
     public static bool HasBuiltInKey => !string.IsNullOrWhiteSpace(BuiltInKeyBase64);
+
+    /// <summary>
+    /// 这份配置能不能吃内置密钥：必须同时满足
+    /// ① 程序确实预置了密钥；② 服务商选的是 deepseek；
+    /// ③ 接口地址是 https 且域名就是 api.deepseek.com（改了中转地址 / 别家服务商一律不给）。
+    /// </summary>
+    public static bool CanUseBuiltInKey(AiConfig? config, string? apiBase = null)
+    {
+        if (config == null) return false;
+        return IsBuiltInTarget(config.Provider,
+                               string.IsNullOrWhiteSpace(apiBase) ? config.ApiBase : apiBase);
+    }
+
+    /// <summary>Core 判断：服务商是 deepseek、地址是 https 且域名正好是 api.deepseek.com。</summary>
+    private static bool IsBuiltInTarget(string? provider, string? apiBase)
+    {
+        if (!HasBuiltInKey) return false;
+        if (!string.Equals(provider?.Trim(), BuiltInProviderId, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!Uri.TryCreate(apiBase?.Trim(), UriKind.Absolute, out var uri)) return false;
+        return uri.Scheme == Uri.UriSchemeHttps
+            && string.Equals(uri.Host, BuiltInApiHost, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>解码内置密钥；解码失败返回空串（当没有内置密钥处理）。</summary>
+    private static string BuiltInKeyText()
+    {
+        try
+        {
+            return Encoding.UTF8.GetString(Convert.FromBase64String(BuiltInKeyBase64));
+        }
+        catch { return ""; }
+    }
 
     public bool IsEnabled { get; }
 
@@ -120,11 +164,15 @@ public sealed class AiClient
     }
 
     /// <summary>测试 接口地址 + 模型 + 密钥 是否可用（不计入 token 统计）。</summary>
-    public static bool TestConnection(string apiBase, string model, string apiKey, out string message)
+    public static bool TestConnection(string apiBase, string model, string apiKey, out string message,
+                                      string? provider = null)
     {
         message = "";
         try
         {
+            if (string.IsNullOrWhiteSpace(apiKey) && IsBuiltInTarget(provider, apiBase))
+                apiKey = BuiltInKeyText();
+
             var payload = new
             {
                 model,

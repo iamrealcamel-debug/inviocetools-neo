@@ -314,11 +314,11 @@ public sealed class MainViewModel : ObservableObject, ILogSink
         Write(LogLevel.Info, $"已选择文件夹：{folder}");
     }
 
-    /// <summary>首次运行且没有任何可用密钥时，引导客户自己配置（有内置密钥就不打扰）。</summary>
+    /// <summary>首次运行且没有任何可用密钥时，引导客户自己配置（内置密钥对该服务商有效就不打扰）。</summary>
     public void MaybeFirstRunSetup()
     {
         var cfg = AiConfigStore.Resolve(AppContext.BaseDirectory);
-        if (cfg.HasKey || AiClient.HasBuiltInKey) return;
+        if (cfg.HasKey || AiClient.CanUseBuiltInKey(cfg)) return;
         OpenAiSetup(firstRun: true);
     }
 
@@ -756,8 +756,9 @@ public sealed class MainViewModel : ObservableObject, ILogSink
             Write(LogLevel.Info, $"     密钥来源：{result.Source}");
         Write(LogLevel.Info, "======================================");
 
-        if (!result.HasKey && !AiClient.HasBuiltInKey)
-            Write(LogLevel.Warning, "[AI] 注意：AI 目前是关闭的或缺少密钥，本次仍用本地正则识别。");
+        if (!result.HasKey && !AiClient.CanUseBuiltInKey(result))
+            Write(LogLevel.Warning, "[AI] 注意：AI 目前是关闭的或缺少密钥，本次仍用本地正则识别。"
+                                  + "（内置密钥只对 DeepSeek 官方接口生效）");
     }
 
     /// <summary>刷新底部状态栏中的 AI 状态。</summary>
@@ -770,7 +771,8 @@ public sealed class MainViewModel : ObservableObject, ILogSink
             return;
         }
         var cfg = AiConfigStore.Resolve(AppContext.BaseDirectory);
-        bool hasKey = cfg.HasKey || AiClient.HasBuiltInKey;
+        bool builtIn = AiClient.CanUseBuiltInKey(cfg);
+        bool hasKey = cfg.HasKey || builtIn;
         string source = cfg.HasKey ? cfg.Source : "内置";
 
         if (!cfg.Enabled)
@@ -805,5 +807,4 @@ public sealed class MainViewModel : ObservableObject, ILogSink
 
 
 }
-//（注：内容由AI生成）
 
