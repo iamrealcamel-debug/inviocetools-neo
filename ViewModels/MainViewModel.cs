@@ -111,7 +111,7 @@ public sealed class MainViewModel : ObservableObject, ILogSink
     // ==================== 数据 ====================
     public ObservableCollection<LogEntry> Logs { get; } = new UiObservableCollection<LogEntry>();
 
-    public string WindowTitle => $"{AppInfo.ProductName} v{AppInfo.Version}  **大伟{AppInfo.BuildDate}发布**";
+    public string WindowTitle => $"{AppInfo.ProductName} v{AppInfo.Version}  {AppInfo.BuildDate}发布";
 
     public string FolderPath
     {

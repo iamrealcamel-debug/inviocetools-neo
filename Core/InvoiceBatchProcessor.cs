@@ -83,6 +83,9 @@ public sealed class InvoiceBatchProcessor(ILogSink log, AiClient? ai = null)
     /// <summary>汇总文件名前缀，解析时用来跳过上一次生成的文件。</summary>
     public const string OutputPrefix = "发票汇总";
 
+    /// <summary>启用 AI 时的并发上限。调低换成功率：单张请求慢，挤在一起更容易超时。</summary>
+    private const int AiMaxConcurrency = 4;
+
     /// <summary>目录扫描结果：为什么要处理这些、跳过了哪些。</summary>
     public sealed class ScanResult
     {
@@ -115,6 +118,23 @@ public sealed class InvoiceBatchProcessor(ILogSink log, AiClient? ai = null)
     private static bool IsOwnOutput(string file)
         => Path.GetFileName(file).StartsWith(OutputPrefix, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>「A - 副本.pdf」「A (1).pdf」「A - Copy.pdf」这类副本后缀，只认表尾一段。
+    /// 括号数字必须带前导空格才认——Windows 复制文件自动加的就是空格，避免把「发票(1)/发票(2)」这种正常的编号合并掉。</summary>
+    private const string CopySuffixPattern =
+        @"(?i:\s*[-_－—]?\s*(?:副本|拷贝|copy)|\s+[\(（]\d{1,2}[\)）])+\s*$";
+
+    /// <summary>名字里是否带副本后缀（决定同名文件里留原件）。</summary>
+    private static bool HasCopySuffix(string file)
+        => Rx.Test(Path.GetFileNameWithoutExtension(file), CopySuffixPattern);
+
+    /// <summary>把同名副本归一成同一把钥匙，用于调用 AI 之前的预去重。</summary>
+    private static string NormalizeCopyName(string file)
+    {
+        var stem = Path.GetFileNameWithoutExtension(file);
+        stem = Rx.Replace(stem, CopySuffixPattern, "");
+        return stem.Trim().ToLowerInvariant() + Path.GetExtension(file).ToLowerInvariant();
+    }
+
     /// <summary>列出待处理的 PDF：只要顶层目录，按名字排序，跳过自己生成的汇总文件。</summary>
     public IReadOnlyList<string> FindPdfFiles(string folder) => Scan(folder).Files;
 
@@ -140,9 +160,32 @@ public sealed class InvoiceBatchProcessor(ILogSink log, AiClient? ai = null)
         var gate = new object();
         var counters = new Counters();
 
-        // 限制并发，避免同时发起过多 AI 请求；以 CPU 数×2 为上限（默认最高 6）
-        int maxConcurrency = Math.Clamp(Environment.ProcessorCount * 2, 1, 6);
+        // 并发上限：走 AI 时压到 4——单张请求本来就要 3~10 秒，并发过高只会让每张更容易撞 90 秒超时、
+        // 也更容易被服务端按 IP 限流。纯本地正则（不走网络）仍按 CPU 数×2，最高 6。
+        int maxConcurrency = _ai != null
+            ? Math.Clamp(Environment.ProcessorCount, 2, AiMaxConcurrency)
+            : Math.Clamp(Environment.ProcessorCount * 2, 1, 6);
         bool canceled = false;
+
+        // AI 之前先按文件名去掉「同名副本」：xxx - 副本.pdf / xxx(1).pdf / xxx - Copy.pdf
+        // 与原件发票号必然相同，先花钱让 AI 识别再被号码去重是纯浪费，这里直接跳过。
+        var uniqueFiles = new List<string>(files.Count);
+        var seenNames = new HashSet<string>(StringComparer.Ordinal);
+        int copySkips = 0;
+        // 同名副本里优先留原件（名字不带副本后缀的那个），副本一律丢弃。
+        foreach (var file in files
+                     .OrderBy(f => HasCopySuffix(f) ? 1 : 0)
+                     .ThenBy(f => f, StringComparer.OrdinalIgnoreCase))
+        {
+            if (seenNames.Add(NormalizeCopyName(file)))
+            {
+                uniqueFiles.Add(file);
+                continue;
+            }
+            copySkips++;
+            _log.Info($"  - 重复跳过（同名副本，未调 AI）：{Path.GetFileName(file)}");
+        }
+        counters.Duplicate += copySkips;
 
         await Task.Run(() =>
         {
@@ -154,7 +197,7 @@ public sealed class InvoiceBatchProcessor(ILogSink log, AiClient? ai = null)
 
             try
             {
-                Parallel.ForEach(files, options, file => ProcessOne(file));
+                Parallel.ForEach(uniqueFiles, options, file => ProcessOne(file));
             }
             catch (OperationCanceledException)
             {
@@ -185,9 +228,13 @@ public sealed class InvoiceBatchProcessor(ILogSink log, AiClient? ai = null)
                             {
                                 lock (gate) invoices.Add(inv);
                                 Interlocked.Increment(ref counters.Ok);
-                                _log.Success($"  ✓ {name}");
-                                _log.Info($"      [{inv.Category}] 发票号 {inv.Number}  开票单位「{inv.SellerName}」");
-                                _log.Info($"      金额 {inv.Amount:0.00}  税额 {inv.Tax:0.00}  价税合计 {inv.Total:0.00}");
+                                // 三行成组写：并发下逐行输出会被别的文件插队，读起来像是同一张票被处理了两次。
+                                lock (gate)
+                                {
+                                    _log.Success($"  ✓ {name}");
+                                    _log.Info($"      [{inv.Category}] 发票号 {inv.Number}  开票单位「{inv.SellerName}」");
+                                    _log.Info($"      金额 {inv.Amount:0.00}  税额 {inv.Tax:0.00}  价税合计 {inv.Total:0.00}");
+                                }
                             }
                             break;
                         }

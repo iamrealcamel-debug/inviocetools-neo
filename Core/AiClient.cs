@@ -34,10 +34,27 @@ namespace InvoiceTool.Core;
 /// </summary>
 public sealed class AiClient
 {
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(90) };
+    /// <summary>单次请求的超时。超时也会重试（成功率优先），重复计费的风险见 CallApi 里的成本说明。</summary>
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(90);
 
-    // 可选：想给客户内置一个 Key，就把 Key 用 Base64 编码后填到这里；留空 = 由用户自己填写。
-    private const string BuiltInKeyBase64 = "c2stMjM1MjRmNGI1NjMwNDQ3ODgyOTJiMzA4NDEzZGYyZDE=";
+    /// <summary>503 是服务端过载，等久一点再试；其它可重试错误 1 秒后即可。</summary>
+    private static readonly TimeSpan RetryDelayBusy = TimeSpan.FromSeconds(3);
+
+    private static readonly TimeSpan RetryDelayDefault = TimeSpan.FromSeconds(1);
+
+    /// <summary>超时 / 网络异常的重试间隔：第二次给久一点（第一次 2 秒，第二次 5 秒）。</summary>
+    private static readonly TimeSpan RetryDelaySoftFail1 = TimeSpan.FromSeconds(2);
+
+    private static readonly TimeSpan RetryDelaySoftFail2 = TimeSpan.FromSeconds(5);
+
+    /// <summary>同一张票最多尝试几次。策略取向：识别成功率优先于省那一点 token。</summary>
+    private const int MaxAttempts = 3;
+
+    private static readonly HttpClient Http = new() { Timeout = RequestTimeout };
+
+    // 内置密钥位：留空 = 由用户自己在「AI 设置」里填。曾经在这里放过一个 DeepSeek key，
+    // 仓库是 public 期间被外部扫走后盗刷，key 已作废删除，此处必须保持空串。
+    private const string BuiltInKeyBase64 = "";
 
     // 内置密钥只属于 DeepSeek：只有「服务商 = deepseek」且「接口地址确实是 DeepSeek 官方域名」时才能用。
     // 否则用户在设置里改选别家、或把接口地址换成第三方中转，程序会把内置 key 当 Bearer 令牌发给对方，
@@ -249,28 +266,19 @@ public sealed class AiClient
 
     private static string BuildPrompt(string text)
     {
+        // 这段说明每次调用都要重发，是输入 token 的大头（实测单张输入 660 里约 400 是它）。
+        // 字段名一个不能少，但示例、客套话、重复的「字符串/数字」说明都压掉了：
+        // 原来 15 行 ≈ 1100 字符，现在 9 行 ≈ 480 字符，单张输入省 200+ token。
         var sb = new StringBuilder();
-        sb.AppendLine("你是发票信息提取助手。下面是发票 PDF 提取出的原始文本（可能顺序混乱）。");
-        sb.AppendLine("请提取字段并以**严格的单行 JSON** 返回，不要任何解释、不要 Markdown 代码块。");
-        sb.AppendLine("字段定义：");
-        sb.AppendLine("- is_invoice: 布尔值。这段文本**是否是一张真实的发票**？如果只是报销单、合同、汇总表、请示等，请填 false");
-        sb.AppendLine("- number: 发票号码（字符串，没有就空）");
-        sb.AppendLine("- date: 开票日期（YYYY-MM-DD）");
-        sb.AppendLine("- buyer_name: 购买方名称");
-        sb.AppendLine("- buyer_tax_id: 购买方税号");
-        sb.AppendLine("- seller_name: 销售方（开票单位）名称");
-        sb.AppendLine("- seller_tax_id: 销售方税号");
-        sb.AppendLine("- category: 根据发票项目名称和备注，给出简洁的中文费用类别。");
-        sb.AppendLine("  示例：住宿费、机票款、火车票、高铁票、过路费、停车费、保险费、代理服务费、餐饮费、办公用品、加油费、培训费、会议费、快递费等。");
-        sb.AppendLine("  如果项目名称有多个子项（例如「*生产生活服务*经纪代理服务*机票款」），取最具体的那个（例如「机票款」）。");
-        sb.AppendLine("- amount: 不含税金额（数字）");
-        sb.AppendLine("- tax: 税额（数字）");
-        sb.AppendLine("- total: 价税合计（数字）");
-        sb.AppendLine("- rate: 税率/征收率（字符串，原样抄票面，例如 \"不征税\"、\"免税\"、\"1%\"、\"6%\"、\"9%\"、\"13%\"；没有就填 \"\"）");
-        sb.AppendLine("- description: 行程/入住/保单等备注（字符串，没有就空字符串）");
-        sb.AppendLine("金额只取数字，不带 ¥ 或逗号；以票面价税合计（小写）为准。");
-        sb.AppendLine("找不到的字符串字段填 \"\"，数字字段填 0。");
-        sb.AppendLine("发票原文：");
+        sb.AppendLine("从下面发票原文里抽字段，只回一行 JSON，不要解释、不要 Markdown 代码块。文本顺序可能错乱。");
+        sb.AppendLine("is_invoice: 布尔，是否真发票（报销单、合同、汇总表、请示都填 false）");
+        sb.AppendLine("number: 发票号码；date: 开票日期 YYYY-MM-DD");
+        sb.AppendLine("buyer_name/buyer_tax_id: 购买方名称/税号；seller_name/seller_tax_id: 销售方名称/税号");
+        sb.AppendLine("amount/tax/total: 不含税金额/税额/价税合计（只写数字，不带 ¥ 和逗号；total 取票面价税合计小写）");
+        sb.AppendLine("rate: 税率或征收率，原样抄票面（如 \"13%\"、\"免税\"、\"不征税\"）");
+        sb.AppendLine("description: 行程、入住等备注");
+        sb.AppendLine("category: 中文费用类别（住宿费、机票款、过路费、加油费、餐饮费、办公用品等）；项目名含多个子项时取最具体的，如「*经纪代理服务*机票款」→「机票款」");
+        sb.AppendLine("缺失的字符串填 \"\"，数字填 0。原文：");
         sb.AppendLine("<<<");
         sb.AppendLine(text.Length > 6000 ? text[..6000] : text);
         sb.AppendLine(">>>");
@@ -279,8 +287,10 @@ public sealed class AiClient
 
     private string? CallApi(string prompt)
     {
-        // 小米 MiMo 默认带「深度思考」：发票字段抽取这种任务全都慢在思考上，
-        // 实测比 deepseek-chat 慢一个数量级。这里显式关掉思考，并把输出上限压到够用的量。
+        // 思考模式：两家都得关，原因不同。
+        //   小米 MiMo 默认带「深度思考」，实测比 deepseek-chat 慢一个数量级；
+        //   DeepSeek 官方文档写的是「思考模式默认 enabled、effort 默认 high」，推理 token 按输出价计费。
+        // 发票字段抽取是确定性映射，不需要推理链，思考纯属多花输出侧的钱。
         // 其它服务商不加这些字段——不认识的参数有些网关会直接 400。
         var payload = new Dictionary<string, object>
         {
@@ -288,17 +298,23 @@ public sealed class AiClient
             ["messages"] = new[] { new { role = "user", content = prompt } },
             ["temperature"] = 0.0,
         };
-        if (ProviderId == "xiaomi")
-        {
+        if (ProviderId is "xiaomi" or "deepseek")
             payload["thinking"] = new { type = "disabled" };
+
+        // 输出上限只有小米认这个参数名（MiMo 用 max_completion_tokens）；
+        // DeepSeek 那边叫 max_tokens，别照抄，避免陌生字段被当参数错误。
+        if (ProviderId == "xiaomi")
             payload["max_completion_tokens"] = 1024;
-        }
 
         var body = JsonSerializer.Serialize(payload);
 
-        // 最多两次：网络抖动 / 服务端 429、5xx / 偶发超时都值得再试一次；
-        // 401、403、400 这类是配置或参数问题，重试没意义，直接返回。
-        for (int attempt = 1; attempt <= 2; attempt++)
+        // 重试策略：**识别成功率优先**。本地正则的兜底质量很差（字段经常抽不全），
+        // 所以宁可多花一点 token，也要尽量让这张票走完 AI；正则只在所有尝试都失败后兜底。
+        //   503 / 429 / 其它 5xx → 服务端拒绝或过载，请求没被处理（503 只计输入 token），重试便宜；
+        //   网络异常          → 请求基本没到服务端，重试便宜；
+        //   超时              → 服务端可能已处理并计费，重试有重复扣费风险，但仍然重试（成功率优先）；
+        //   401 / 403 / 400   → 配置或参数问题，重试没意义，直接返回。
+        for (int attempt = 1; attempt <= MaxAttempts; attempt++)
         {
             var sw = Stopwatch.StartNew();
             try
@@ -319,35 +335,62 @@ public sealed class AiClient
                         _log.Warn("      [AI] 密钥无效或余额不足，请点「AI 设置」重新填写 API Key");
 
                     bool retryable = code == 429 || code >= 500;
-                    if (!retryable || attempt == 2) return null;
+                    if (!retryable || attempt == MaxAttempts) return null;
 
-                    _log.Info($"      [AI] 第 {attempt} 次失败，1 秒后重试…");
-                    Thread.Sleep(1000);
+                    var wait = code == 503 ? RetryDelayBusy : RetryDelayDefault;
+                    _log.Info($"      [AI] 第 {attempt} 次失败（HTTP {code}），{wait.TotalSeconds:0} 秒后重试…");
+                    Thread.Sleep(wait);
                     continue;
                 }
 
                 using var doc = JsonDocument.Parse(content);
 
+                long inTok = 0, outTok = 0, reasonTok = 0;
                 if (doc.RootElement.TryGetProperty("usage", out var usage))
                 {
-                    if (usage.TryGetProperty("prompt_tokens", out var pt)) Interlocked.Add(ref _promptTokens, pt.GetInt64());
-                    if (usage.TryGetProperty("completion_tokens", out var ct)) Interlocked.Add(ref _completionTokens, ct.GetInt64());
+                    if (usage.TryGetProperty("prompt_tokens", out var pt)) inTok = pt.GetInt64();
+                    if (usage.TryGetProperty("completion_tokens", out var ct)) outTok = ct.GetInt64();
+                    // 思考模型的思考 token 单独计（按输出价），这是判断「钱花在思考上」的唯一硬证据
+                    if (usage.TryGetProperty("completion_tokens_details", out var details)
+                        && details.ValueKind == JsonValueKind.Object
+                        && details.TryGetProperty("reasoning_tokens", out var rt))
+                        reasonTok = rt.GetInt64();
                 }
 
-                if (ShowDebugLog)
-                    _log.Info($"      [AI] 耗时 {sw.Elapsed.TotalSeconds:0.0}s（{ProviderName}/{_model}）");
+                Interlocked.Add(ref _promptTokens, inTok);
+                Interlocked.Add(ref _completionTokens, outTok);
+
+                // 每张发票一行：想知道钱花在哪，看这行就够了。纯本地日志，不产生任何 API 费用。
+                string reasonPart = reasonTok > 0 ? $" / 思考 {reasonTok}" : "";
+                string attemptPart = attempt > 1 ? $"（第 {attempt} 次才成功）" : "";
+                _log.Info($"      [AI] {ProviderName}/{_model} 输入 {inTok} / 输出 {outTok}{reasonPart}"
+                        + $" / 耗时 {sw.Elapsed.TotalSeconds:0.0}s{attemptPart}");
 
                 return ExtractContent(content);
             }
-            catch (Exception ex) when (ex is TaskCanceledException or HttpRequestException or IOException)
+            catch (Exception ex) when (ex is TaskCanceledException || ex is OperationCanceledException
+                                       || ex is HttpRequestException || ex is IOException)
             {
                 sw.Stop();
+                // .NET 8 里 HttpClient 超时抛 TaskCanceledException，内层是 TimeoutException
+                bool isTimeout = (ex is TaskCanceledException || ex is OperationCanceledException)
+                                 && ex.InnerException is TimeoutException;
                 _log.Warn($"      [AI] 请求失败（{ProviderName}/{_model}，{sw.Elapsed.TotalSeconds:0.0}s，第 {attempt} 次）："
                         + ex.GetBaseException().Message);
-                if (attempt == 2) return null;
 
-                _log.Info("      [AI] 1 秒后重试…");
-                Thread.Sleep(1000);
+                if (attempt == MaxAttempts) return null;
+
+                if (isTimeout)
+                {
+                    // 明确告知成本：重试有重复计费的可能，换来的是这张票仍然由 AI 识别。
+                    _log.Warn($"      [AI] 第 {attempt} 次等待 {RequestTimeout.TotalSeconds:0} 秒超时："
+                            + "服务端可能已处理并计费，重试可能重复扣一次 token；"
+                            + "仍优先保证识别成功率。");
+                }
+
+                var softWait = attempt == 1 ? RetryDelaySoftFail1 : RetryDelaySoftFail2;
+                _log.Info($"      [AI] {softWait.TotalSeconds:0} 秒后重试…");
+                Thread.Sleep(softWait);
             }
         }
 
