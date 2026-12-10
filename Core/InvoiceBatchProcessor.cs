@@ -135,6 +135,19 @@ public sealed class InvoiceBatchProcessor(ILogSink log, AiClient? ai = null)
         return stem.Trim().ToLowerInvariant() + Path.GetExtension(file).ToLowerInvariant();
     }
 
+    /// <summary>
+    /// 文件名里机器生成的 20 位发票号码：开票平台导出的「dzfp_{号码}_{销方}_{时间}」
+    /// 或整个文件名就是号码（26327000002048245186.pdf）。拿不到返回 null。
+    /// 只认这两种严格形态：手工改名的文件不轻信文件名。
+    /// </summary>
+    private static string? FileNameNumber(string file)
+    {
+        var stem = Path.GetFileNameWithoutExtension(file);
+        var m = Rx.First(stem, @"^dzfp_(\d{20})(?:_|$)");
+        if (!m.Success) m = Rx.First(stem, @"^(\d{20})$");
+        return m.Success ? m.Groups[1].Value : null;
+    }
+
     /// <summary>列出待处理的 PDF：只要顶层目录，按名字排序，跳过自己生成的汇总文件。</summary>
     public IReadOnlyList<string> FindPdfFiles(string folder) => Scan(folder).Files;
 
@@ -156,7 +169,8 @@ public sealed class InvoiceBatchProcessor(ILogSink log, AiClient? ai = null)
         long startCompletion = _ai?.CompletionTokens ?? 0;
 
         var invoices = new List<Invoice>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        // 发票号 → 首次登记该号的发票：既做去重，也在撞号时提供比对对象。
+        var byNumber = new Dictionary<string, Invoice>(StringComparer.Ordinal);
         var gate = new object();
         var counters = new Counters();
 
@@ -216,10 +230,30 @@ public sealed class InvoiceBatchProcessor(ILogSink log, AiClient? ai = null)
                     case ParseStatus.Ok:
                         {
                             var inv = result.Invoice!;
-                            bool fresh;
-                            lock (gate) fresh = seen.Add(inv.Number);
 
-                            if (!fresh)
+                            // 文件名由开票平台机器生成时（dzfp_{20位号码}_… / 整个文件名就是号码），
+                            // 号码以文件名为准：AI 抄「号码+年份」粘连的数字串偶发少抄一位，
+                            // 会让两张不同的票撞成同一个号，再被下面的查重当重复删掉。
+                            var nameNum = FileNameNumber(file);
+                            if (nameNum != null && nameNum != inv.Number)
+                            {
+                                _log.Warn($"  ⚠ 号码修正：识别结果 {inv.Number}，文件名 {nameNum}，以文件名为准：{name}");
+                                inv.Number = nameNum;
+                            }
+
+                            Invoice? clash;
+                            lock (gate)
+                            {
+                                byNumber.TryGetValue(inv.Number, out clash);
+                                if (clash == null) byNumber[inv.Number] = inv;
+                            }
+
+                            // 同号且金额、日期都一样 → 真重复（同一张票又下了一遍）；
+                            // 同号但金额/日期不同 → 至少有一个号码识别错了，
+                            // 这时丢票比重复更糟：两个都保留并在日志里喊出来，让用户自己核对。
+                            bool trueDup = clash != null && clash.Total == inv.Total && clash.Date == inv.Date;
+
+                            if (trueDup)
                             {
                                 Interlocked.Increment(ref counters.Duplicate);
                                 _log.Info($"  - 重复跳过：{name}");
@@ -228,6 +262,10 @@ public sealed class InvoiceBatchProcessor(ILogSink log, AiClient? ai = null)
                             {
                                 lock (gate) invoices.Add(inv);
                                 Interlocked.Increment(ref counters.Ok);
+
+                                if (clash != null)
+                                    _log.Warn($"  ⚠ 撞号保留：发票号 {inv.Number} 与 {Path.GetFileName(clash.FilePath)} 同号但金额/日期不同（疑似号码识别错误），两个都保留");
+
                                 // 三行成组写：并发下逐行输出会被别的文件插队，读起来像是同一张票被处理了两次。
                                 lock (gate)
                                 {

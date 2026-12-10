@@ -272,7 +272,11 @@ public sealed class AiClient
         var sb = new StringBuilder();
         sb.AppendLine("从下面发票原文里抽字段，只回一行 JSON，不要解释、不要 Markdown 代码块。文本顺序可能错乱。");
         sb.AppendLine("is_invoice: 布尔，是否真发票（报销单、合同、汇总表、请示都填 false）");
-        sb.AppendLine("number: 发票号码；date: 开票日期 YYYY-MM-DD");
+        // number / date 必须各占一行、带括号说明：A/B 实测（同一文件同一模型 temperature=0），
+        // 挤成「number: 发票号码；date: …」一行两字段时，模型把「号码+年份」粘连的数字串
+        // 偶发抄成 19 位，不同发票撞号后被查重当重复删掉；老措辞 6/6 全对。
+        sb.AppendLine("- number: 发票号码（字符串，没有就空；长数字串常为20位，逐位完整照抄，勿截断或补位）");
+        sb.AppendLine("- date: 开票日期（YYYY-MM-DD）");
         sb.AppendLine("buyer_name/buyer_tax_id: 购买方名称/税号；seller_name/seller_tax_id: 销售方名称/税号");
         sb.AppendLine("amount/tax/total: 不含税金额/税额/价税合计（只写数字，不带 ¥ 和逗号；total 取票面价税合计小写）");
         sb.AppendLine("rate: 税率或征收率，原样抄票面（如 \"13%\"、\"免税\"、\"不征税\"）");

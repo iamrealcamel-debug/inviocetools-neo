@@ -51,6 +51,7 @@ public sealed class MainViewModel : ObservableObject, ILogSink
     private bool _isBusy;
     private bool _showAiDetail;
     private bool _expenseCompliance;
+    private bool _checkHistory = UiSettings.CheckHistory;
     private string _reimburser = UiSettings.Reimburser;
     private string _reportTitle = UiSettings.ReportTitle;   // ★ 新增：报销标题字段
     private string _aiStatusText = "AI：读取配置中…";
@@ -186,6 +187,21 @@ public sealed class MainViewModel : ObservableObject, ILogSink
         set => SetProperty(ref _expenseCompliance, value);
     }
 
+    /// <summary>
+    /// 「历史查重」：生成汇总前对照本机历史提交记录，把重复发票逐张写进日志——
+    /// 只提示、不剔除（同一个文件夹会分批跑好几次补漏票，历史重复必须照常进汇总）。
+    /// 历史记录本身每次成功生成后都会记，与本开关无关（开关只决定「提示」，不决定「记账」）。
+    /// </summary>
+    public bool CheckHistory
+    {
+        get => _checkHistory;
+        set
+        {
+            if (!SetProperty(ref _checkHistory, value)) return;
+            UiSettings.CheckHistory = value;
+        }
+    }
+
     public string AiStatusText
     {
         get => _aiStatusText;
@@ -293,16 +309,32 @@ public sealed class MainViewModel : ObservableObject, ILogSink
         }
     }
 
+    /// <summary>CLIPBRD_E_CANT_OPEN：剪贴板被其它进程临时占着（剪贴板监视器/远端会话/杀软常见）。</summary>
+    private const int ClipbrdCantOpen = unchecked((int)0x800401D0);
+
     private void CopyLog()
     {
-        try
+        var text = string.Join(Environment.NewLine, Logs.Select(l => l.Text));
+
+        // 打开剪贴板是抢锁：被占时 OpenClipboard 会立刻失败（0x800401D0），
+        // 对方通常几十毫秒内就放开，退避重试基本都能成，别一上来就弹窗报错。
+        for (int attempt = 0; ; attempt++)
         {
-            Clipboard.SetText(string.Join(Environment.NewLine, Logs.Select(l => l.Text)));
-            Write(LogLevel.Info, "（日志已复制到剪贴板）");
-        }
-        catch (Exception ex)
-        {
-            _dialog.Alert("复制失败：" + ex.Message);
+            try
+            {
+                Clipboard.SetText(text);
+                Write(LogLevel.Info, "（日志已复制到剪贴板）");
+                return;
+            }
+            catch (System.Runtime.InteropServices.COMException ex) when (ex.HResult == ClipbrdCantOpen && attempt < 6)
+            {
+                System.Threading.Thread.Sleep(30 * (attempt + 1));
+            }
+            catch (Exception ex)
+            {
+                _dialog.Alert("复制失败：" + ex.Message);
+                return;
+            }
         }
     }
 
@@ -466,6 +498,34 @@ public sealed class MainViewModel : ObservableObject, ILogSink
                 return;
             }
 
+            // 历史记录始终加载：查重要用，成功后追加也要用（勾选只决定「提示」，不决定「记账」）。
+            var history = SubmissionHistory.Load(out var historyError);
+            if (historyError != null)
+                Write(LogLevel.Warning, $"历史记录读取失败，本次不查重：{historyError}");
+
+            // 历史查重：仅提示、不剔除。命中时写明来自哪次提交，用户自己核对是不是重复报销。
+            int historyDupCount = 0;
+            if (CheckHistory && historyError == null && history.Count > 0)
+            {
+                Write(LogLevel.Info, "");
+                Write(LogLevel.Info, $"[历史查重] 对照 {history.Count} 次历史提交…");
+
+                foreach (var inv in summary.Invoices
+                             .OrderBy(i => i.Date)
+                             .ThenBy(i => i.Number, StringComparer.Ordinal))
+                {
+                    var match = history.FindLatest(inv.Number);
+                    if (match == null) continue;
+
+                    historyDupCount++;
+                    Write(LogLevel.Warning,
+                        $"  ⚠ 与历史重复：发票号 {inv.Number}（上次提交于 {match.Time:yyyy-MM-dd HH:mm}，{match.Folder}）");
+                }
+
+                if (historyDupCount > 0)
+                    Write(LogLevel.Warning, $"  其中 {historyDupCount} 张与历史提交重复（仅供核对，未剔除）");
+            }
+
             // 费用合规（可选项，勾选才执行）：住宿费按地区标准核减，超标部分不计入报销。
             // 住宿行的金额直接截到「标准 × 晚数」，分类小计 / 合计 / 封面总额都按截取后的值算；
             // 核减差值记在 Invoice.Deducted 上，仅用于表尾那句「共核减 ¥X」。
@@ -542,7 +602,37 @@ public sealed class MainViewModel : ObservableObject, ILogSink
             Write(LogLevel.Success, "");
             Write(LogLevel.Success, savedToFallback == null ? "已生成汇总文件：" : "已生成汇总文件（原文件夹不可写，已改存）：");
             Write(LogLevel.Success, outPath);
-            Write(LogLevel.Success, "处理完成！");
+            Write(LogLevel.Success, historyDupCount > 0
+                ? $"处理完成！（其中 {historyDupCount} 张与历史提交重复，仅供核对，未剔除）"
+                : "处理完成！");
+
+            // 记账：取消 / 失败不记，成功必记（哪怕整批和上次一样——重跑同一文件夹是常态）。
+            try
+            {
+                history.Append(new SubmissionRecord
+                {
+                    Id = Guid.NewGuid().ToString("N"),
+                    Time = DateTime.Now,
+                    Folder = folder,
+                    Reimburser = Reimburser ?? "",
+                    Title = ReportTitle ?? "",
+                    Pdf = outPath,
+                    Invoices = summary.Invoices
+                        .Select(i => new SubmissionInvoice
+                        {
+                            Number = i.Number,
+                            Date = i.Date,
+                            Seller = i.SellerName,
+                            Total = i.Total,
+                        })
+                        .ToList(),
+                });
+                Write(LogLevel.Info, $"已记入历史提交记录（{summary.Invoices.Count} 张，下次生成时可查重对照）。");
+            }
+            catch (Exception ex)
+            {
+                Write(LogLevel.Warning, "历史记录写入失败：" + ex.Message);
+            }
 
             if (savedToFallback == null)
             {

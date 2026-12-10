@@ -16,6 +16,9 @@ public static class UiSettings
     {
         public string Reimburser { get; set; } = "";
         public string ReportTitle { get; set; } = "";   // ★ 新增：报销标题
+
+        /// <summary>历史查重开关，默认开；老配置文件里没这个字段，反序列化后仍是 true。</summary>
+        public bool CheckHistory { get; set; } = true;
     }
 
     private static readonly object Gate = new();
@@ -47,6 +50,19 @@ public static class UiSettings
             var data = Load();
             if (data.ReportTitle == (value ?? "")) return;
             data.ReportTitle = value ?? "";
+            Save(data);
+        }
+    }
+
+    /// <summary>「历史查重」：生成汇总前对照历史记录提示重复票（仅提示，不剔除）。</summary>
+    public static bool CheckHistory
+    {
+        get => Load().CheckHistory;
+        set
+        {
+            var data = Load();
+            if (data.CheckHistory == value) return;
+            data.CheckHistory = value;
             Save(data);
         }
     }

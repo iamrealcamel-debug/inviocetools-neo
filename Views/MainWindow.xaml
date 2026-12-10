@@ -260,6 +260,11 @@
                                   Margin="12,0"
                                   VerticalAlignment="Center"
                                   ToolTip="勾选后对住宿费发票按地区标准核减：北京/上海/广州/深圳/三亚 300 元/晚，其他地区 200 元/晚；超出部分不计入汇总表（晚数按票面入住-离店日期推算）" />
+                        <CheckBox Content="历史查重"
+                                  IsChecked="{Binding CheckHistory}"
+                                  Margin="12,0"
+                                  VerticalAlignment="Center"
+                                  ToolTip="生成汇总前对照本机历史提交记录，把与以前提交过的重复发票逐张写进日志——仅提示，不剔除（分批补票时重复是正常的）；每次成功生成后都会记入 %LOCALAPPDATA%\InvoiceTool\history.json" />
                         <CheckBox Content="显示 AI 交互"
                                   IsChecked="{Binding ShowAiDetail}"
                                   VerticalAlignment="Center"
