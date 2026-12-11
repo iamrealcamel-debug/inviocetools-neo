@@ -72,16 +72,24 @@ public sealed class InvoiceParser
 
         if (allNumbers.Count == 0)
         {
-            // 宽泛模式：找 20 位数字，但排除「银行账号 / 开户行 / 账号」后面的数字
+            // 宽泛模式：找 20 位以上数字串，排除银行/账号/开户上下文与税号粘年串。
             var broad = new List<string>();
-            foreach (Match m in Rx.All(text, @"(?<!\d)(\d{20})(?!\d)"))
+            foreach (Match m in Rx.All(text, @"(?<!\d)(\d{20,})"))
             {
-                // 看匹配位置前 30 个字符里有没有「银行」「账号」「开户」，有就是银行账号
                 int start = Math.Max(0, m.Index - 30);
                 string context = text.Substring(start, m.Index - start);
                 if (context.Contains("银行") || context.Contains("账号") || context.Contains("开户"))
-                    continue;   // 银行账号，跳过
-                broad.Add(m.Groups[1].Value);
+                    continue;
+
+                string raw = m.Groups[1].Value;
+                int afterLen = Math.Min(10, text.Length - m.Index - m.Length);
+                string after = afterLen > 0 ? text.Substring(m.Index + m.Length, afterLen) : "";
+                bool taxHead = raw.Length >= 22
+                    && (raw.StartsWith("91") || raw.StartsWith("92") || raw.StartsWith("93") || raw.StartsWith("94"));
+                if (taxHead && after.Contains("年"))
+                    continue;
+
+                broad.Add(raw.Length >= 20 ? raw[..20] : raw);
             }
             allNumbers = broad.Distinct().ToList();
         }
@@ -160,8 +168,26 @@ public sealed class InvoiceParser
         }
         if (text.Contains("发票") || text.Contains("电子发票"))
         {
-            var m = Rx.First(text, @"(?<!\d)(\d{20})(?!\d)");
-            if (m.Success) return m.Groups[1].Value;
+            foreach (Match m in Rx.All(text, @"(?<!\d)(\d{20,})"))
+            {
+                int start = Math.Max(0, m.Index - 30);
+                string context = text.Substring(start, m.Index - start);
+                if (context.Contains("银行") || context.Contains("账号") || context.Contains("开户"))
+                    continue;
+
+                string raw = m.Groups[1].Value;
+                int afterLen = Math.Min(10, text.Length - m.Index - m.Length);
+                string after = afterLen > 0 ? text.Substring(m.Index + m.Length, afterLen) : "";
+
+                // 企业税号(18 位, 91–94 开头)粘连年份形成的长串：前 18 位是税号且后随「年」，
+                // 不是发票号，排除；真实发票号(20 位)即使粘连年份也保留，截前 20 位。
+                bool taxHead = raw.Length >= 22
+                    && (raw.StartsWith("91") || raw.StartsWith("92") || raw.StartsWith("93") || raw.StartsWith("94"));
+                if (taxHead && after.Contains("年"))
+                    continue;
+
+                return raw.Length >= 20 ? raw[..20] : raw;
+            }
         }
         return null;
     }
@@ -206,6 +232,10 @@ public sealed class InvoiceParser
             }
         }
 
+        // 名称抽到表头串/碎片：置空并标记，汇总表单位列标注"待核"，不输出脏文本。
+        if (!IsNameReliable(inv.SellerName)) { inv.SellerName = ""; inv.NameUnreliable = true; }
+        if (!IsNameReliable(inv.BuyerName)) inv.BuyerName = "";
+
         var bt = Rx.First(text, @"购买方信息[\s\S]{0,1000}?(?:统一社会信用代码|纳税人识别号)[\s\S]{0,30}?[：:]\s*([0-9A-Za-z]{15,20})");
         if (bt.Success) inv.BuyerTaxId = bt.Groups[1].Value.ToUpperInvariant();
         if (string.IsNullOrEmpty(inv.BuyerTaxId))
@@ -226,46 +256,102 @@ public sealed class InvoiceParser
         }
 
         decimal rate = 0.06m;
-        if (Rx.Test(text, @"不征税|免税|零税率"))
+        bool taxFree = Rx.Test(text, @"不征税|免税|零税率");
+        if (taxFree)
         {
             rate = 0m;
         }
         else
         {
-            var rm = Rx.First(text, @"(\d+(?:\.\d+)?)\s*%");
-            if (rm.Success) rate = ParseDec(rm.Groups[1].Value) / 100m;
+            // 只取 0–17 的合法百分比（发票常见 1/3/5/6/9/13/16/17%），
+            // 避免在 PDF 粘连的数字串里把单价/金额/税额一并吞进税率。
+            foreach (Match rm in Rx.All(text, @"(\d{1,2}(?:\.\d+)?)\s*%"))
+            {
+                var v = ParseDec(rm.Groups[1].Value);
+                if (v is >= 0 and <= 17) { rate = v / 100m; break; }
+            }
         }
 
-        decimal total = 0;
-        // ① 先认标签：「小写」「价税合计」（价税合计常写成「价税合计（大写）… （小写）¥100.00」）
-        var tm = Rx.First(text, @"(?:小\s*写|价税合计)[^\d]{0,40}?[¥￥]?\s*(\d[\d,]*(?:\.\d{1,2})?)");
-        if (tm.Success) total = ParseDec(tm.Groups[1].Value);
+        // 票面金额：只认带 ¥/￥ 锚点的数（兼容符号在前/在后），整数部分 ≤7 位、金额前非数字、小数后不紧跟数字；
+        // 不含 ¥ 的脱敏行残留、多位小数单价、日期/时间戳整数都不纳入。
+        var front = Rx.All(text, @"[¥￥]\s*(\d{1,7}(?:,\d{3})*\.\d{2})(?!\d)")
+            .Select(m => ParseDec(m.Groups[1].Value));
+        var back = Rx.All(text, @"(?<!\d)(\d{1,7}(?:,\d{3})*\.\d{2})\s*[¥￥]")
+            .Select(m => ParseDec(m.Groups[1].Value));
+        var money = front.Concat(back)
+            .Where(v => v > 0 && v < 1_000_000m)
+            .Distinct()
+            .ToList();
 
-        // ② 标签找不到时，只认带 ¥/￥ 前缀的金额，并取**最后一个**——
-        //    票面上的「价税合计」通常排在最后；取「全文最大金额」会把单价、
-        //    不含税金额甚至大写数字旁的数值误当合计（例如单价 5000、合计 3800 的票）。
-        if (total == 0)
+        decimal total = 0, amount = 0, tax = 0;
+
+        // 1) 优先在 ¥ 金额三元组里按 不含税金额+税额≈价税合计 校验确定 G/A/T；
+        //    错位布局下「小写/价税合计」标签与数值分离，靠标签位置抓合计容易错。
+        if (money.Count >= 3)
         {
-            var money = Rx.All(text, @"[¥￥]\s*(\d[\d,]*(?:\.\d{1,2}))");
-            if (money.Count > 0) total = ParseDec(money[^1].Groups[1].Value);
+            var sorted = money.OrderByDescending(v => v).ToList();
+            var g = sorted[0];
+            var a = sorted[1];
+            var t = sorted[2];
+            if (Math.Abs(a + t - g) <= 0.02m)
+            {
+                total = g;
+                amount = a;
+                tax = t;
+            }
         }
 
-        // ③ 仍然拿不到合计金额：宁可判为「未提取到有效发票」，也不猜一个数字进汇总表。
+        // 2) 三元组校验不过或不足：用「小写/价税合计」标签定位合计，兜底 money 最大值。
+        if (total <= 0)
+        {
+            var tm = Rx.First(text, @"(?:小\s*写|价税合计)[^\d]{0,40}?[¥￥]?\s*(\d[\d,]*\.\d{2})");
+            if (tm.Success) total = ParseDec(tm.Groups[1].Value);
+            if (total <= 0 && money.Count > 0) total = money.Max();
+        }
+
+        // 3) 仍然拿不到合计金额：宁可判为「未提取到有效发票」，也不猜一个数字进汇总表。
         if (total <= 0)
             return null;
 
-        decimal amount = 0, tax = 0;
-        if (total > 0 && rate > 0)
+        // 4) 票面缺金额/税额时：剔除合计后剩余候选补金额/税额，校验不过再回退反推。
+        if (amount <= 0 || tax <= 0)
         {
-            amount = Math.Round(total / (1 + rate), 2, MidpointRounding.AwayFromZero);
-            tax = total - amount;
+            var rest = money.Where(v => Math.Abs(v - total) > 0.001m).ToList();
+            if (rest.Count >= 2)
+            {
+                var sorted = rest.OrderByDescending(v => v).ToList();
+                amount = sorted[0];
+                tax = sorted[1];
+                if (Math.Abs(amount + tax - total) > 0.02m)
+                    amount = tax = 0;
+            }
+            else if (rest.Count == 1)
+            {
+                // 票面只显式标了税额（金额列未带 ¥）：税额取该候选，金额=合计−税额。
+                tax = rest[0];
+                amount = total - tax;
+            }
         }
-        else if (total > 0 && rate == 0)
+
+        // 5) 票面缺金额/税额时，再按税率反推兜底。
+        if (amount <= 0 || tax <= 0)
         {
-            // 不征税/免税：全额计入不含税金额，税额为 0
-            amount = total;
-            tax = 0;
+            if (rate > 0)
+            {
+                amount = Math.Round(total / (1 + rate), 2, MidpointRounding.AwayFromZero);
+                tax = total - amount;
+            }
+            else
+            {
+                // 不征税/免税：全额计入不含税金额，税额为 0
+                amount = total;
+                tax = 0;
+            }
         }
+
+        // 用合计与不含税金额反算校正税率，避免粘连串里抓出的失真百分比进入记录。
+        if (amount > 0)
+            rate = total > amount ? Math.Round((total - amount) / amount, 4, MidpointRounding.AwayFromZero) : 0m;
 
         inv.Total = total;
         inv.Amount = amount;
@@ -399,6 +485,16 @@ public sealed class InvoiceParser
     {
         return v.Contains("项目名称") || v.Contains("规格型号") || v.Contains("单位")
             || v.Contains("数量") || v.Contains("单价") || v.Contains("金额")
-            || v.Contains("税率") || v.Contains("税额") || v.Contains("合计");
+            || v.Contains("税率") || v.Contains("征收率") || v.Contains("税额") || v.Contains("合计")
+            || v.Contains("购买方信息") || v.Contains("销售方信息");
+    }
+
+    /// <summary>名称是否可靠：非空、非表头词、不含表头标签符号（冒号/星号/斜杠）。</summary>
+    private static bool IsNameReliable(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        if (IsHeaderText(name)) return false;
+        if (name.Contains("：") || name.Contains(":") || name.Contains("*") || name.Contains("/")) return false;
+        return true;
     }
 }

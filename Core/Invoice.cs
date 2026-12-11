@@ -80,4 +80,7 @@ public sealed class Invoice
     /// 这个字段只记录「票面 − 截取后」的差值，用来在表尾说明共核减了多少。
     /// </summary>
     public decimal Deducted { get; set; }
+
+    /// <summary>购销方名称不可靠（抽到表头串/碎片）时置 true，汇总表单位列标注"待核"。</summary>
+    public bool NameUnreliable { get; set; }
 }

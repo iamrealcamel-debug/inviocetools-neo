@@ -247,7 +247,7 @@ public sealed class ReportBuilder : IDisposable
             var inv = ordered[i];
             var cells = new[]
             {
-                (i + 1).ToString("00"), inv.SellerName, inv.Number, inv.Category,
+                (i + 1).ToString("00"), SellerDisplay(inv), inv.Number, inv.Category,
                 inv.Amount.ToString("#,##0.00"), inv.Tax.ToString("#,##0.00"), inv.Total.ToString("#,##0.00")
             };
             if (_y + RowH > _ph - MB) { NewPage(); DrawTableHeader(headers, widths, aligns); }
@@ -444,8 +444,12 @@ public sealed class ReportBuilder : IDisposable
 
         string mid = $"发票号 {inv.Number}  ·  {inv.Category}";
         G.DrawString(mid, FHead, BrushPrimary, new XRect(MX + badgeW + 12, _y, ContentW - badgeW - 12 - 130, badgeH), FmtNearCenter);
-        G.DrawString(inv.SellerName, FCell, BrushMuted, new XRect(MX, _y + 24, ContentW, 16), FmtNearCenter);
+        G.DrawString(SellerDisplay(inv), FCell, BrushMuted, new XRect(MX, _y + 24, ContentW, 16), FmtNearCenter);
     }
+
+    /// <summary>汇总表单位列展示名：名称不可靠时标注"待核"，指向本页发票影像，不输出脏文本。</summary>
+    private static string SellerDisplay(Invoice inv)
+        => inv.NameUnreliable ? "（单位待核 · 见本页发票影像）" : inv.SellerName;
 
     // ==================== 页脚 ====================
     private void DrawFooters()

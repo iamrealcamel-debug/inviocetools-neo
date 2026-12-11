@@ -385,14 +385,7 @@ public sealed class MainViewModel : ObservableObject, ILogSink
             return;
         }
 
-        // ★ 新增：没网就拦住
-        if (!IsNetworkAvailable())
-        {
-            Write(LogLevel.Error, "✗ 当前未连接网络，无法使用 AI 识别发票。");
-            Write(LogLevel.Error, "  请连接网络后重试。（联网后 AI 识别精度远高于本地正则）");
-            _dialog.Alert("当前未连接网络，无法使用 AI 识别发票。\n请连接网络后重试。", "需要联网");
-            return;
-        }
+        // 断网不在这里拦截：AI 不可用时降级走本地正则兜底（见下方 ai=null 分支），批次照常生成。
 
         var folder = FolderPath;
         Logs.Clear();
@@ -439,7 +432,15 @@ public sealed class MainViewModel : ObservableObject, ILogSink
                 ShowDebugLog = ShowAiDetail,
             };
 
-            if (!ai.IsEnabled)
+            // 断网不阻断流程：AI 不可用时直接置空，走本地正则兜底（与无密钥 / 关闭同一降级路径），
+            // 避免每张票都重试联网再回退造成长时间等待。
+            if (!IsNetworkAvailable())
+            {
+                Write(LogLevel.Warning, "⚠ 当前未连接网络，AI 不可用，本次将使用本地正则识别。");
+                Write(LogLevel.Warning, "  联网后 AI 识别精度更高；如需 AI 辅助，请连接网络后重新生成。");
+                ai = null;
+            }
+            else if (!ai.IsEnabled)
                 Write(LogLevel.Info, "提示：本次未启用 AI（未配置密钥或已在设置里关闭），只用本地正则识别；点上方「AI 设置」可填写密钥。");
 
             Write(LogLevel.Info, "");
