@@ -16,7 +16,7 @@
 | --- | --- |
 | 仓库 | <https://github.com/iamrealcamel-debug/inviocetools-neo> |
 | 分支 | `main` |
-| 版本号 | `2.4.0` —— 唯一来源是 `InvoiceTool.csproj` 里的 `<Version>`，标题栏和日志都读它 |
+| 版本号 | `2.4.1` —— 唯一来源是 `InvoiceTool.csproj` 里的 `<Version>`，标题栏和日志都读它 |
 | 源码规模 | 30 个 `.cs` / `.xaml` 文件，约 6000 行 |
 
 ## 识别流程（三层）
