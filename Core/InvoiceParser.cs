@@ -430,7 +430,7 @@ public sealed class InvoiceParser
         if (src.Contains("机票款") || src.Contains("*机票") || src.Contains("航空运输")) return "机票款";
         if (src.Contains("住宿服务") || src.Contains("住宿")) return "住宿费";
         if (src.Contains("火车票") || src.Contains("铁路旅客") || src.Contains("高铁") || src.Contains("动车")) return "火车票";
-        if (src.Contains("过路费") || src.Contains("通行费")) return "过路费";
+        if (src.Contains("过路费") || src.Contains("通行费") || src.Contains("通行")) return "过路费";
         if (src.Contains("停车费") || src.Contains("停车")) return "停车费";
         if (src.Contains("加油") || src.Contains("成品油") || src.Contains("汽油") || src.Contains("柴油")) return "加油费";
         if (src.Contains("保险")) return "保险费";
